@@ -21,7 +21,6 @@ public static class Gfx
         blobs["bg2map"] = m2;
         blobs["bg3tiles"] = Bg3Tiles();
         blobs["sprtiles"] = SprTiles();
-        blobs["spc"] = Sound.Build();
         return blobs;
     }
 
@@ -274,7 +273,13 @@ public static class Gfx
         {'!', new[]{"  #  ","  #  ","  #  ","  #  ","  #  ","     ","  #  "}},
         {'-', new[]{"     ","     ","     ","#####","     ","     ","     "}},
         {'.', new[]{"     ","     ","     ","     ","     "," ##  "," ##  "}},
+        {'@', new[]{" ### ","#   #","# ###","# # #","# ###","#    "," ####"}},
+        {'<', new[]{"   # ","  #  "," #   ","#    "," #   ","  #  ","   # "}},
+        {'>', new[]{" #   ","  #  ","   # ","    #","   # ","  #  "," #   "}},
     };
+
+    // BG3 tile bases (must match BaseTab / panel tiles in game.asm)
+    public const int SmallBase = 0, BigBase = 64, PanelSmallBase = 236, PanelBigBase = 280, BorderBase = 452;
 
     static bool On(char ch, int gx, int gy)
     {
@@ -334,11 +339,14 @@ public static class Gfx
     {
         var t = new List<byte[]>();
         string gl = Assembler.Glyphs;
-        foreach (char ch in gl) t.Add(Tile2(GlyphSmall(ch, false), 0, 0));          // 0..39
-        while (t.Count < 64) t.Add(new byte[16]);
-        foreach (char ch in gl) { var b = GlyphBig(ch, false); t.Add(Tile2(b, 0, 0)); t.Add(Tile2(b, 8, 0)); t.Add(Tile2(b, 0, 8)); t.Add(Tile2(b, 8, 8)); } // 64..223
-        foreach (char ch in gl) t.Add(Tile2(GlyphSmall(ch, true), 0, 0));           // 224..263
-        foreach (char ch in gl) { var b = GlyphBig(ch, true); t.Add(Tile2(b, 0, 0)); t.Add(Tile2(b, 8, 0)); t.Add(Tile2(b, 0, 8)); t.Add(Tile2(b, 8, 8)); } // 264..423
+        foreach (char ch in gl) t.Add(Tile2(GlyphSmall(ch, false), 0, 0));
+        Pad(t, BigBase);
+        foreach (char ch in gl) { var b = GlyphBig(ch, false); t.Add(Tile2(b, 0, 0)); t.Add(Tile2(b, 8, 0)); t.Add(Tile2(b, 0, 8)); t.Add(Tile2(b, 8, 8)); }
+        Pad(t, PanelSmallBase);
+        foreach (char ch in gl) t.Add(Tile2(GlyphSmall(ch, true), 0, 0));
+        Pad(t, PanelBigBase);
+        foreach (char ch in gl) { var b = GlyphBig(ch, true); t.Add(Tile2(b, 0, 0)); t.Add(Tile2(b, 8, 0)); t.Add(Tile2(b, 0, 8)); t.Add(Tile2(b, 8, 8)); }
+        Pad(t, BorderBase);
         int[,] p = new int[24, 24];
         for (int y = 0; y < 24; y++)
             for (int x = 0; x < 24; x++)
@@ -350,9 +358,16 @@ public static class Gfx
             }
         p[0, 0] = p[0, 23] = p[23, 0] = p[23, 23] = 0;
         p[1, 1] = p[1, 22] = p[22, 1] = p[22, 22] = 3;
-        for (int ty = 0; ty < 3; ty++) for (int tx = 0; tx < 3; tx++) t.Add(Tile2(p, tx * 8, ty * 8)); // 424..432
+        for (int ty = 0; ty < 3; ty++) for (int tx = 0; tx < 3; tx++) t.Add(Tile2(p, tx * 8, ty * 8));
+        if (t.Count > 512) throw new Exception("too many BG3 tiles");
         Report += "BG3 tiles: " + t.Count + "\n";
         return Concat(t);
+    }
+
+    static void Pad(List<byte[]> t, int n)
+    {
+        if (t.Count > n) throw new Exception("BG3 tile section overflows into " + n);
+        while (t.Count < n) t.Add(new byte[16]);
     }
 
     // ------------------------------------------------------------ sprites: bird

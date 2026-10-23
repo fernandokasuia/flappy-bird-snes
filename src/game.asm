@@ -36,6 +36,7 @@ MEMSEL   = $420D
 APUIO0   = $2140
 APUIO1   = $2141
 APUIO2   = $2142
+APUIO3   = $2143
 RDNMI    = $4210
 HVBJOY   = $4212
 JOY1L    = $4218
@@ -89,6 +90,15 @@ gapRow     = $48   ; word
 pipeGap    = $50   ; 8 bytes, gap row per pipe slot ($FF = no pipe)
 sfxMask    = $58   ; voices to key on this frame
 sfxCount   = $59   ; command counter sent to the APU
+song       = $5A   ; value last sent on $2142
+apuImage   = $5B   ; audio image currently loaded ($FF = none)
+apuRunning = $5C   ; our driver is running (can be asked to reload)
+apuKick    = $5D
+apuLen     = $5E   ; word
+apuPtr     = $60   ; 3 bytes
+musicSel   = $63   ; 0 = random, 1-3 chiptunes, 4.. user tracks
+curMusic   = $64   ; music currently playing
+selTimer   = $65   ; frames until the title-screen selection is loaded
 
 colBuf     = $0300 ; 24 tilemap words for one column
 oamBuf     = $0800 ; 544 bytes OAM shadow
@@ -229,8 +239,6 @@ Reset:
     lda #Bg2Map >> 16
     jsr DmaVram
 
-    jsr SpcUpload
-
     ; PPU setup
     lda #$09            ; mode 1, BG3 on top
     sta BGMODE
@@ -257,9 +265,26 @@ Reset:
     jsr InitOam
     jsr LoadBest
 
-    rep #$20
-    lda #$ACE1
+    ; boot counter in SRAM gives every power-on a different random seed
+    lda $700006
+    inc a
+    sta $700006
     sta rng
+    eor #$A5
+    ora #$01
+    sta rng+1
+    lda $700007         ; music choice saved from last time
+    cmp #MUSIC_OPTS
+    bcc @selok
+    lda #$00
+@selok:
+    sta musicSel
+    lda #$FF
+    sta apuImage
+    stz apuRunning
+    stz curMusic
+
+    rep #$20
     lda #33
     sta nextCol
     lda #$FFFF
@@ -282,9 +307,11 @@ Reset:
     jsr DrawStr
     ldx #StrPressStart
     jsr DrawStr
+    jsr DrawTitleExtras
     lda #124
     jsr BobBird
     jsr UpdateBirdSprite
+    jsr ApplyMusic      ; uploads the sound driver + chosen music
 
     stz brightness
     lda #$81            ; NMI + auto joypad
@@ -371,53 +398,190 @@ DmaVram:
     sta MDMAEN
     rts
 
-; Upload the APU image (driver + samples) through the IPL boot ROM, then run it
-SpcUpload:
+; ===============================================================
+;  Audio
+; ===============================================================
+; Upload a block list through the IPL boot ROM, then run the driver.
+; X = list in bank 0: { dest(2), length(2), source(3) } ..., { exec(2), 0(2) }
+ApuUpload:
     rep #$20
 @w:
     lda APUIO0
     cmp #$BBAA          ; IPL ready signature
     bne @w
-    lda #$0200
-    sta APUIO2          ; destination address
     sep #$20
+    lda #$CC
+    sta apuKick
+@blk:
+    rep #$20
+    lda.w $0000,x
+    sta APUIO2          ; destination (or entry point)
+    lda.w $0002,x
+    sta apuLen
+    beq @exec
+    lda.w $0004,x
+    sta apuPtr
+    sep #$20
+    lda.w $0006,x
+    sta apuPtr+2
     lda #$01
     sta APUIO1
-    lda #$CC
+    lda apuKick
     sta APUIO0
-@w2:
+@wk:
     cmp APUIO0
-    bne @w2
-    ldx #$0000
+    bne @wk
+    phx
+    ldy #$0000
 @lp:
-    lda.l SpcImage,x
+    lda [apuPtr],y
     sta APUIO1
-    txa
+    tya
     sta APUIO0
-@w3:
+@wb:
     cmp APUIO0
-    bne @w3
-    inx
-    cpx #SpcImage_end - SpcImage
+    bne @wb
+    iny
+    cpy apuLen
     bne @lp
+    tya                 ; next kick = last index + 2, never 0
+    inc a
+    bne @k1
+    inc a
+@k1:
+    sta apuKick
+    plx
     rep #$20
-    lda #$0200
-    sta APUIO2          ; entry point
+    txa
+    clc
+    adc #$0007          ; next 7-byte entry
+    tax
+    sep #$20
+    bra @blk
+@exec:
     sep #$20
     stz APUIO1          ; 0 = execute
-    txa
+    lda apuKick
+    cmp #$AA            ; never leave $AA on port 0 (looks like the IPL signature)
+    bne @k2
     inc a
-    bne @nz
-    inc a
-@nz:
+@k2:
     sta APUIO0
-@w4:
+@we:
     cmp APUIO0
-    bne @w4
+    bne @we
+@wr:
+    lda APUIO3          ; wait for the driver's ready flag
+    cmp #$5A
+    bne @wr
+    rts
+
+; A = image (0 = chiptunes, 1..N = user track). Reloads the APU.
+LoadImage:
+    sta apuImage
+    lda apuRunning
+    beq @ipl
+    stz APUIO1          ; harmless sfx command
+    stz APUIO0
+    lda #$A5            ; ask the driver to return to the IPL boot ROM
+    sta APUIO3
+@ipl:
+    rep #$20
+    lda apuImage
+    and #$00FF
+    asl a
+    tax
+    lda.w ApuLists,x
+    tax
+    sep #$20
+    jsr ApuUpload
+    lda #$01
+    sta apuRunning
     stz sfxCount
     rts
 
-InitOam:    rep #$20
+SetSong:
+    sta song
+    sta APUIO2
+    rts
+
+; plays the music chosen by musicSel (0 = random among all)
+ApplyMusic:
+    lda musicSel
+    bne @play
+@rnd:
+    jsr AdvanceRng
+    lda rng
+    eor rng+1
+    and #$0F
+    cmp #MUSIC_OPTS
+    bcs @rnd
+    cmp #$00
+    beq @rnd
+    cmp curMusic
+    beq @rnd
+@play:
+    sta curMusic
+    cmp #$04
+    bcs @track
+    pha
+    lda apuImage
+    beq @loaded
+    lda #$00
+    jsr LoadImage
+@loaded:
+    pla
+    jmp SetSong
+@track:
+    sec
+    sbc #$03            ; image 1..N
+    cmp apuImage
+    beq @tl
+    jsr LoadImage
+@tl:
+    lda #$80
+    jmp SetSong
+
+; title screen: music selector + credit
+DrawTitleExtras:
+    ldx #StrMusicL
+    jsr DrawStr
+    ldx #StrMusicR
+    jsr DrawStr
+    ldx #StrCredit
+    jsr DrawStr
+DrawSelName:
+    rep #$20
+    lda musicSel
+    and #$000F
+    asl a
+    asl a
+    asl a
+    asl a
+    clc
+    adc #MusicNames
+    tax
+    sep #$20
+    jmp DrawStr
+
+; A = new selection
+ChangeSel:
+    sta musicSel
+    sta $700007
+    jsr DrawSelName
+    lda #40             ; load after the choice settles
+    sta selTimer
+    rts
+
+PreviewMusic:
+    ldx #StrLoading
+    jsr DrawStr
+    jsr WaitFrame
+    jsr ApplyMusic
+    jmp DrawSelName
+
+InitOam:
+    rep #$20
     ldx #$0000
 @l:
     lda #$F000          ; x=0, y=240 (off screen)
@@ -559,11 +723,48 @@ TitleUpdate:
     lda #$01
     sta textDirty
 @nb:
+    ; music selector: left / right
+    rep #$20
+    lda joyPress
+    and #$0100          ; right
+    sep #$20
+    beq @nr
+    lda musicSel
+    inc a
+    cmp #MUSIC_OPTS
+    bcc @r1
+    lda #$00
+@r1:
+    jsr ChangeSel
+@nr:
+    rep #$20
+    lda joyPress
+    and #$0200          ; left
+    sep #$20
+    beq @nl
+    lda musicSel
+    bne @l1
+    lda #MUSIC_OPTS
+@l1:
+    dec a
+    jsr ChangeSel
+@nl:
+    lda selTimer
+    beq @ns
+    dec selTimer
+    bne @ns
+    jsr PreviewMusic
+@ns:
     rep #$20
     lda joyPress
     and #ANY_BTN
     sep #$20
     beq @r
+    lda selTimer
+    beq @go
+    stz selTimer
+    jsr PreviewMusic
+@go:
     jsr EnterReady
 @r:
     rts
@@ -643,6 +844,7 @@ PlayUpdate:
 Pause:
     ldx #StrPaused
     jsr DrawStr
+    stz APUIO2          ; music off while paused
     rep #$20
     stz joyPress
     sep #$20
@@ -664,6 +866,8 @@ Pause:
     sep #$20
     lda #$01
     sta textDirty
+    lda song
+    sta APUIO2
     rts
 
 Die:
@@ -761,6 +965,10 @@ OverUpdate:
 Restart:
     jsr FadeOut
     jsr ResetPlayfield
+    lda musicSel
+    bne @keep
+    jsr ApplyMusic      ; random mode: new song every game (loads while the screen is black)
+@keep:
     jsr EnterReady
     lda #96
     jsr BobBird
@@ -1463,29 +1671,29 @@ DrawPanel:
     rep #$20
     lda #(8*32+8)*2
     sta txtPos
-    lda #425+$2400
+    lda #453+$2400
     sta tmp
-    lda #426+$2400
+    lda #454+$2400
     sta tmp2
-    lda #424+$2400
+    lda #452+$2400
     jsr PanelRow
     ldy #$0007
 @m:
     phy
-    lda #428+$2400
+    lda #456+$2400
     sta tmp
-    lda #429+$2400
+    lda #457+$2400
     sta tmp2
-    lda #427+$2400
+    lda #455+$2400
     jsr PanelRow
     ply
     dey
     bne @m
-    lda #431+$2400
+    lda #459+$2400
     sta tmp
-    lda #432+$2400
+    lda #460+$2400
     sta tmp2
-    lda #430+$2400
+    lda #458+$2400
     jsr PanelRow
     sep #$20
     rts
@@ -1651,7 +1859,7 @@ BirdTileTab:
     .db 0, 2, 4, 6, 8, 10, 12, 14, 32, 34, 36, 38, 40, 42, 44
 
 BaseTab:
-    .dw 0, 64, 224, 264
+    .dw 0, 64, 236, 280
 
 ; string records: col, row, mode (bit0 big, bit1 panel, bits2-3 palette)
 StrTitle1:
@@ -1690,13 +1898,28 @@ StrPressA:
 StrPaused:
     .db 10, 12, $01
     .str "PAUSED"
+StrMusicL:
+    .db 4, 21, $00
+    .str "MUSICA <"
+StrMusicR:
+    .db 26, 21, $00
+    .str ">"
+StrLoading:
+    .db 13, 21, $00
+    .str "CARREGANDO  "
+StrCredit:
+    .db 3, 26, $00
+    .str "FEITO POR @FERNANDOKASUIA"
+
+; generated by the builder: MUSIC_OPTS, ROM_SIZE_CODE, MusicNames, ApuLists
+;@APU_LISTS@
 
 ; ---------------- cartridge header ----------------
 .org $FFC0
     .db "FLAPPY BIRD SNES     "
     .db $20             ; LoROM, SlowROM
     .db $02             ; ROM + RAM + battery
-    .db $07             ; 128KB
+    .db ROM_SIZE_CODE   ; ROM size
     .db $01             ; 2KB SRAM
     .db $01             ; North America (NTSC)
     .db $00             ; developer
@@ -1731,6 +1954,6 @@ Bg2Map:
 Bg2Tiles:
     .blob bg2tiles
 Bg2Tiles_end:
-SpcImage:
-    .blob spc
-SpcImage_end:
+
+; audio images (generated by the builder, banks 3+)
+;@APU_DATA@

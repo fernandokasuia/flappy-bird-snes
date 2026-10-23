@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 // Small two-pass 65816 assembler (LoROM, 32KB banks starting at $8000)
 public class Assembler
 {
-    public const string Glyphs = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!-.";
+    public const string Glyphs = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!-.@<>";
     public Dictionary<string, long> Sym = new Dictionary<string, long>();
     public List<string> Errors = new List<string>();
     public byte[] Rom;
@@ -187,6 +187,14 @@ public class Assembler
                     long v = EvalData(item);
                     if (v < -32768 || v > 0xFFFF) throw new Exception(".dw value out of range: " + item);
                     EmitN(v & 0xFFFF, 2);
+                }
+                break;
+            case ".dl":
+                foreach (string item in SplitArgs(rest))
+                {
+                    long v = EvalData(item);
+                    if (v < 0 || v > 0xFFFFFF) throw new Exception(".dl value out of range: " + item);
+                    EmitN(v, 3);
                 }
                 break;
             case ".str":
