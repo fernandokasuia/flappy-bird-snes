@@ -99,6 +99,26 @@ apuPtr     = $60   ; 3 bytes
 musicSel   = $63   ; 0 = random, 1-3 chiptunes, 4.. user tracks
 curMusic   = $64   ; music currently playing
 selTimer   = $65   ; frames until the title-screen selection is loaded
+cursor     = $66   ; main menu item
+skin       = $67   ; 0 classic, 1 silver, 2 sancto, 3 metal, 4 blood
+diff       = $68   ; 0 easy, 1 medium, 2 hard
+cheatOn    = $69   ; secret code active (everything unlocked)
+cheatSeen  = $6A   ; show the cheat checkbox in the menu
+unlocked   = $6B   ; skins earned: bit 1-4
+codeIdx    = $6C   ; progress through the secret code
+msgTimer   = $6D   ; frames left for the "PARABENS" message
+hundredCnt = $6E   ; points since the last message
+speedSub   = $6F   ; scroll speed (sub-pixels per frame)
+gapRange   = $70   ; number of possible gap positions
+menuItems  = $71   ; visible menu items (4 or 5)
+gapLenW    = $72   ; word, gap height in tiles
+gapLen1    = $74   ; word, gap height + 1
+gapPx      = $76   ; word, gap height in pixels
+newUnlock  = $78   ; skins unlocked in the last game
+menuI      = $79   ; menu drawing loop counter
+
+; SRAM ($70:0000): 0-1 "FB", 2-3 best (medium), 4-5 ~best, 6 boot count, 7 music,
+;   8 unlocked skins, 9 skin, 10 difficulty, 11 cheat, 12-13 best easy, 14-15 best hard, 16 = $20 (v2 data present)
 
 colBuf     = $0300 ; 24 tilemap words for one column
 oamBuf     = $0800 ; 544 bytes OAM shadow
@@ -273,12 +293,7 @@ Reset:
     eor #$A5
     ora #$01
     sta rng+1
-    lda $700007         ; music choice saved from last time
-    cmp #MUSIC_OPTS
-    bcc @selok
-    lda #$00
-@selok:
-    sta musicSel
+    jsr LoadSettings
     lda #$FF
     sta apuImage
     stz apuRunning
@@ -294,22 +309,11 @@ Reset:
     sta pipeGap+6
     sep #$20
 
-    lda #120
-    sta birdX
     lda #ST_TITLE
     sta state
-    jsr ClearText
-    ldx #StrTitle1
-    jsr DrawStr
-    ldx #StrTitle2
-    jsr DrawStr
-    ldx #StrSub
-    jsr DrawStr
-    ldx #StrPressStart
-    jsr DrawStr
-    jsr DrawTitleExtras
-    lda #124
-    jsr BobBird
+    stz cursor
+    jsr DrawMenu
+    jsr MenuBird
     jsr UpdateBirdSprite
     jsr ApplyMusic      ; uploads the sound driver + chosen music
 
@@ -505,25 +509,41 @@ SetSong:
     sta APUIO2
     rts
 
-; plays the music chosen by musicSel (0 = random among all)
+; plays the music chosen by musicSel. Options: 0 random, 1 bird theme, 2-4 chiptunes,
+; 5-8 bird themes (need that bird), 9.. user tracks
 ApplyMusic:
     lda musicSel
+    cmp #$01
+    bne @n1
+    lda skin            ; bird theme: classic -> chiptune 1, others -> their own theme
+    beq @classic
+    clc
+    adc #$04
+    bra @play
+@classic:
+    lda #$02
+    bra @play
+@n1:
+    cmp #$00
     bne @play
 @rnd:
     jsr AdvanceRng
     lda rng
     eor rng+1
-    and #$0F
+    and #$1F
     cmp #MUSIC_OPTS
     bcs @rnd
-    cmp #$00
-    beq @rnd
+    cmp #$02
+    bcc @rnd
     cmp curMusic
     beq @rnd
+    jsr MusicAvail
+    bcc @rnd
 @play:
     sta curMusic
-    cmp #$04
+    cmp #$09
     bcs @track
+    dec a               ; options 2-8 -> songs 1-7
     pha
     lda apuImage
     beq @loaded
@@ -534,7 +554,7 @@ ApplyMusic:
     jmp SetSong
 @track:
     sec
-    sbc #$03            ; image 1..N
+    sbc #$08            ; image 1..N
     cmp apuImage
     beq @tl
     jsr LoadImage
@@ -542,43 +562,305 @@ ApplyMusic:
     lda #$80
     jmp SetSong
 
-; title screen: music selector + credit
-DrawTitleExtras:
-    ldx #StrMusicL
+; A = music option. Carry set if it can be chosen. A is kept.
+MusicAvail:
+    cmp #$05
+    bcc @yes
+    cmp #$09
+    bcs @yes
+    pha
+    sec
+    sbc #$04            ; bird 1..4
+    jsr SkinAvail
+    pla
+    rts
+@yes:
+    sec
+    rts
+
+; A = bird. Carry set if unlocked (or the cheat is on). A is kept.
+SkinAvail:
+    sta tmp
+    cmp #$00
+    beq @yes
+    lda cheatOn
+    bne @yes
+    rep #$20
+    lda tmp
+    and #$00FF
+    tax
+    sep #$20
+    lda SkinBitTab,x
+    and unlocked
+    beq @no
+@yes:
+    lda tmp
+    sec
+    rts
+@no:
+    lda tmp
+    clc
+    rts
+
+; ---------------- settings in SRAM ----------------
+LoadSettings:
+    lda $700010
+    cmp #$20
+    beq @have
+    lda #$00            ; first boot of this version: defaults
+    sta $700008
+    sta $700009
+    sta $70000B
+    sta $70000C
+    sta $70000D
+    sta $70000E
+    sta $70000F
+    lda #$01
+    sta $70000A
+    lda #$20
+    sta $700010
+@have:
+    lda $700007
+    cmp #MUSIC_OPTS
+    bcc @m
+    lda #$00
+@m:
+    sta musicSel
+    lda $700008
+    and #$1E
+    sta unlocked
+    lda $70000B
+    and #$01
+    sta cheatOn
+    sta cheatSeen
+    lda $70000A
+    cmp #$03
+    bcc @d
+    lda #$01
+@d:
+    sta diff
+    lda $700009
+    cmp #$05
+    bcs @s0
+    jsr SkinAvail
+    bcs @s
+@s0:
+    lda #$00
+@s:
+    sta skin
+    lda musicSel
+    jsr MusicAvail
+    bcs @mo
+    stz musicSel
+@mo:
+    jmp SetDifficulty
+
+SaveSettings:
+    lda musicSel
+    sta $700007
+    lda unlocked
+    sta $700008
+    lda skin
+    sta $700009
+    lda diff
+    sta $70000A
+    lda cheatOn
+    sta $70000B
+    rts
+
+; best score of the current difficulty -> best
+LoadDiffBest:
+    rep #$20
+    lda diff
+    and #$00FF
+    asl a
+    tax
+    lda DiffBestOff,x
+    tax
+    lda $700000,x
+    cmp #10000
+    bcc @ok
+    lda #$0000
+@ok:
+    sta best
+    sep #$20
+    rts
+
+SaveDiffBest:
+    rep #$20
+    lda diff
+    and #$00FF
+    asl a
+    tax
+    lda DiffBestOff,x
+    tax
+    lda best
+    sta $700000,x
+    sep #$20
+    lda diff
+    cmp #$01
+    bne @x
+    jsr SaveBest        ; medium also keeps the checked copy
+@x:
+    rts
+
+; scroll speed and pipe gap for the chosen difficulty
+SetDifficulty:
+    rep #$20
+    lda diff
+    and #$00FF
+    tax
+    sep #$20
+    lda SpeedTab,x
+    sta speedSub
+    lda RangeTab,x
+    sta gapRange
+    rep #$20
+    lda GapTab,x
+    and #$00FF
+    sta gapLenW
+    inc a
+    sta gapLen1
+    dec a
+    asl a
+    asl a
+    asl a
+    sta gapPx
+    sep #$20
+    rts
+
+; ---------------- main menu ----------------
+DrawMenu:
+    jsr ClearText
+    ldx #StrTitle1
     jsr DrawStr
-    ldx #StrMusicR
+    ldx #StrTitle2
+    jsr DrawStr
+    ldx #StrSub
     jsr DrawStr
     ldx #StrCredit
     jsr DrawStr
-DrawSelName:
-    rep #$20
+    lda cheatSeen
+    beq @four
+    lda #$05
+    bra @n
+@four:
+    lda #$04
+@n:
+    sta menuItems
+    lda cursor
+    cmp menuItems
+    bcc @cok
+    stz cursor
+@cok:
+    stz menuI
+@lab:
+    lda menuI
+    cmp cursor
+    bne @plain
+    ldx #LabelSelTab
+    bra @dl
+@plain:
+    ldx #LabelTab
+@dl:
+    jsr DrawFromTab
+    inc menuI
+    lda menuI
+    cmp menuItems
+    bne @lab
+    lda #$00
+@arr:
+    sta menuI
+    ldx #ArrowTab
+    jsr DrawFromTab
+    lda menuI
+    inc a
+    cmp #$06
+    bne @arr
     lda musicSel
-    and #$000F
+    ldx #MusicNames
+    jsr DrawRec16
+    lda diff
+    ldx #DiffNames
+    jsr DrawRec16
+    lda skin
+    ldx #SkinNames
+    jsr DrawRec16
+    lda cheatSeen
+    beq @hint
+    lda cheatOn
+    ldx #CheatNames
+    jsr DrawRec16
+@hint:
+    lda cheatOn
+    beq @h1
+    ldx #StrHintCheat
+    jmp DrawStr
+@h1:
+    lda #$01
+@hl:
+    sta menuI
+    jsr SkinAvail
+    bcc @found
+    lda menuI
+    inc a
+    cmp #$05
+    bne @hl
+    ldx #StrHintAll
+    jmp DrawStr
+@found:
+    lda menuI
+    dec a
+    ldx #HintTab
+    jmp DrawFromTab
+
+; A = index, X = table of record pointers
+DrawFromTab:
+    stx tmp2
+    rep #$20
+    and #$00FF
+    asl a
+    clc
+    adc tmp2
+    tax
+    lda.w $0000,x
+    tax
+    sep #$20
+    jmp DrawStr
+
+; A = index, X = table of 16-byte records
+DrawRec16:
+    stx tmp2
+    rep #$20
+    and #$00FF
     asl a
     asl a
     asl a
     asl a
     clc
-    adc #MusicNames
+    adc tmp2
     tax
     sep #$20
     jmp DrawStr
 
-; A = new selection
-ChangeSel:
-    sta musicSel
-    sta $700007
-    jsr DrawSelName
-    lda #40             ; load after the choice settles
-    sta selTimer
-    rts
+; the bird is the menu cursor
+MenuBird:
+    lda #$04
+    sta birdX
+    rep #$20
+    lda cursor
+    and #$00FF
+    tax
+    sep #$20
+    lda MenuRowY,x
+    jmp BobBird
 
 PreviewMusic:
     ldx #StrLoading
     jsr DrawStr
     jsr WaitFrame
     jsr ApplyMusic
-    jmp DrawSelName
+    jmp DrawMenu
 
 InitOam:
     rep #$20
@@ -700,74 +982,223 @@ StateTab:
 TitleUpdate:
     jsr AdvanceRng
     jsr ScrollWorld
-    lda #124
-    jsr BobBird
-    lda frameCount
-    and #$1F
-    bne @nb
-    lda frameCount
-    and #$20
-    bne @hide
-    ldx #StrPressStart
-    jsr DrawStr
-    bra @nb
-@hide:
+    jsr MenuBird
+    jsr CheckCode
+    bcc @nc
+    rts
+@nc:
     rep #$20
-    ldx #$003E
-@c:
-    stz textBuf+$4C0,x  ; clear row 19
-    dex
-    dex
-    bpl @c
+    lda joyPress
+    and #START_BTN
     sep #$20
-    lda #$01
-    sta textDirty
-@nb:
-    ; music selector: left / right
+    beq @ns
+    jmp StartGame
+@ns:
+    rep #$20
+    lda joyPress
+    and #$0800          ; up
+    sep #$20
+    beq @nu
+    lda cursor
+    bne @u1
+    lda menuItems
+@u1:
+    dec a
+    sta cursor
+    jsr DrawMenu
+@nu:
+    rep #$20
+    lda joyPress
+    and #$0400          ; down
+    sep #$20
+    beq @nd
+    lda cursor
+    inc a
+    cmp menuItems
+    bcc @d1
+    lda #$00
+@d1:
+    sta cursor
+    jsr DrawMenu
+@nd:
     rep #$20
     lda joyPress
     and #$0100          ; right
     sep #$20
     beq @nr
-    lda musicSel
-    inc a
-    cmp #MUSIC_OPTS
-    bcc @r1
-    lda #$00
-@r1:
-    jsr ChangeSel
+    lda #$01
+    jsr MenuChange
 @nr:
     rep #$20
     lda joyPress
     and #$0200          ; left
     sep #$20
     beq @nl
-    lda musicSel
-    bne @l1
-    lda #MUSIC_OPTS
-@l1:
-    dec a
-    jsr ChangeSel
+    lda #$FF
+    jsr MenuChange
 @nl:
-    lda selTimer
-    beq @ns
-    dec selTimer
-    bne @ns
-    jsr PreviewMusic
-@ns:
     rep #$20
     lda joyPress
-    and #ANY_BTN
+    and #$0080          ; A
     sep #$20
+    beq @na
+    lda cursor
+    bne @a1
+    jmp StartGame
+@a1:
+    lda #$01
+    jsr MenuChange
+@na:
+    lda selTimer
     beq @r
+    dec selTimer
+    bne @r
+    jsr PreviewMusic
+@r:
+    rts
+
+; A = +1 / -1: change the value of the menu item under the cursor
+MenuChange:
+    sta tmp2
+    lda cursor
+    cmp #$01
+    beq @music
+    cmp #$02
+    beq @diff
+    cmp #$03
+    beq @skin
+    cmp #$04
+    beq @cheat
+    rts
+@music:
+    lda musicSel
+@ml:
+    clc
+    adc tmp2
+    bpl @m1
+    lda #MUSIC_OPTS-1
+@m1:
+    cmp #MUSIC_OPTS
+    bcc @m2
+    lda #$00
+@m2:
+    jsr MusicAvail
+    bcc @ml
+    sta musicSel
+    lda #40             ; load after the choice settles
+    sta selTimer
+    bra @done
+@diff:
+    lda diff
+    clc
+    adc tmp2
+    bpl @d1
+    lda #$02
+@d1:
+    cmp #$03
+    bcc @d2
+    lda #$00
+@d2:
+    sta diff
+    bra @done
+@skin:
+    lda skin
+@sl:
+    clc
+    adc tmp2
+    bpl @s1
+    lda #$04
+@s1:
+    cmp #$05
+    bcc @s2
+    lda #$00
+@s2:
+    jsr SkinAvail
+    bcc @sl
+    sta skin
+    lda musicSel
+    cmp #$01            ; "bird theme" follows the bird
+    bne @done
+    lda #40
+    sta selTimer
+    bra @done
+@cheat:
+    lda cheatOn
+    eor #$01
+    sta cheatOn
+    bne @done
+    lda skin            ; cheat off: drop what is no longer unlocked
+    jsr SkinAvail
+    bcs @c1
+    stz skin
+@c1:
+    lda musicSel
+    jsr MusicAvail
+    bcs @done
+    stz musicSel
+    lda #40
+    sta selTimer
+@done:
+    jsr SaveSettings
+    jsr SetDifficulty
+    jmp DrawMenu
+
+; secret code on the main menu: UP UP DOWN DOWN LEFT RIGHT LEFT RIGHT B A
+; carry set when the code was just completed (that press is consumed)
+CheckCode:
+    rep #$20
+    lda joyPress
+    beq @none
+    pha
+    lda codeIdx
+    and #$00FF
+    asl a
+    tax
+    pla
+    cmp CodeSeq,x
+    beq @match
+    sep #$20
+    stz codeIdx
+    rep #$20
+    cmp CodeSeq         ; a wrong press may start the code again
+    bne @none
+    sep #$20
+    lda #$01
+    sta codeIdx
+    clc
+    rts
+@match:
+    sep #$20
+    inc codeIdx
+    lda codeIdx
+    cmp #10
+    bne @no
+    stz codeIdx
+    lda #$01
+    sta cheatOn
+    sta cheatSeen
+    lda #SFX_POINT
+    tsb sfxMask
+    jsr SaveSettings
+    jsr DrawMenu
+    sec
+    rts
+@none:
+    sep #$20
+@no:
+    clc
+    rts
+
+StartGame:
     lda selTimer
     beq @go
     stz selTimer
     jsr PreviewMusic
 @go:
-    jsr EnterReady
-@r:
-    rts
+    jsr SaveSettings
+    jsr SetDifficulty
+    jsr LoadDiffBest
+    jmp EnterReady
 
 EnterReady:
     jsr ClearText
@@ -793,6 +1224,8 @@ ReadyUpdate:
     sep #$20
     beq @r
     jsr ClearText
+    stz hundredCnt
+    stz msgTimer
     rep #$20
     stz score
     lda #FLAP
@@ -817,6 +1250,12 @@ PlayUpdate:
     beq @np
     jmp Pause
 @np:
+    lda msgTimer        ; "PARABENS" message disappears by itself
+    beq @nm
+    dec msgTimer
+    bne @nm
+    jsr ClearMsg
+@nm:
     jsr ScrollWorld
     rep #$20
     lda joyPress
@@ -896,6 +1335,7 @@ EnterGameOver:
     lda #ST_OVER
     sta state
     stz newBest
+    stz msgTimer
     rep #$20
     lda score
     cmp best
@@ -905,9 +1345,10 @@ EnterGameOver:
     sep #$20
     lda #$01
     sta newBest
-    jsr SaveBest
+    jsr SaveDiffBest
 @nb:
     sep #$20
+    jsr CheckUnlocks
     jsr ClearText
     ldx #StrGameOver
     jsr DrawStr
@@ -939,8 +1380,88 @@ EnterGameOver:
     ldx #StrNewBest
     jsr DrawStr
 @x:
+    lda newUnlock
+    beq @y
+    ldx #StrNewBird
+    jsr DrawStr
+@y:
     lda #45
     sta timer
+    rts
+
+; birds are earned by the score of a single game: 10, 25, 50, 100
+CheckUnlocks:
+    stz newUnlock
+    stz tmp2
+    rep #$20
+    lda score
+    cmp #10
+    bcc @done
+    sep #$20
+    lda #$02
+    tsb tmp2
+    rep #$20
+    lda score
+    cmp #25
+    bcc @done
+    sep #$20
+    lda #$04
+    tsb tmp2
+    rep #$20
+    lda score
+    cmp #50
+    bcc @done
+    sep #$20
+    lda #$08
+    tsb tmp2
+    rep #$20
+    lda score
+    cmp #100
+    bcc @done
+    sep #$20
+    lda #$10
+    tsb tmp2
+@done:
+    sep #$20
+    lda unlocked
+    eor #$FF
+    and tmp2
+    beq @r
+    sta newUnlock
+    tsb unlocked
+    jsr SaveSettings
+@r:
+    rts
+
+ShowCongrats:
+    ldx #StrCongrats
+    jsr DrawStr
+    rep #$20
+    lda score
+    sta numVal
+    lda #10
+    sta txtRow
+    sep #$20
+    lda #$09            ; big, orange
+    sta txtModeV
+    jsr DrawNumber
+    ldx #StrPontos
+    jsr DrawStr
+    lda #150
+    sta msgTimer
+    rts
+
+ClearMsg:
+    rep #$20
+    ldx #$017E
+@c:
+    stz textBuf+$1C0,x  ; clear rows 7-12
+    dex
+    dex
+    bpl @c
+    sep #$20
+    lda #$01
+    sta textDirty
     rts
 
 OverUpdate:
@@ -1012,11 +1533,11 @@ ResetPlayfield:
 ScrollWorld:
     lda scrollSub
     clc
-    adc #$80
+    adc speedSub
     sta scrollSub
     rep #$20
     lda scrollX
-    adc #$0001          ; 1.5 px per frame
+    adc #$0001          ; 1 px + speedSub/256 per frame
     sta scrollX
     sep #$20
     jmp UpdateColumns
@@ -1117,10 +1638,10 @@ BuildColumn:
     lda capAT
     bra @store
 @below:
-    cmp #$0007
+    cmp gapLenW
     bcc @empty
     beq @capBV
-    cmp #$0008
+    cmp gapLen1
     beq @capAV
 @body:
     lda bodyT
@@ -1172,9 +1693,9 @@ RandGap:
     lda rng
     eor rng+1
     and #$0F
-    cmp #$0C
+    cmp gapRange
     bcc @ok
-    sbc #$0C
+    sbc gapRange
 @ok:
     clc
     adc #$03
@@ -1303,7 +1824,7 @@ TestEdge:
     adc #$0009          ; bird hitbox bottom
     sec
     sbc tmp2
-    cmp #56
+    cmp gapPx
     bcs @yes
 @no:
     clc
@@ -1347,6 +1868,14 @@ CheckScore:
     sep #$20
     lda #SFX_POINT
     tsb sfxMask
+    inc hundredCnt      ; every 100 points: congratulations, without stopping the game
+    lda hundredCnt
+    cmp #100
+    bne @ds
+    stz hundredCnt
+    jsr DrawScore
+    jmp ShowCongrats
+@ds:
     jmp DrawScore
 @no:
     .a16
@@ -1426,14 +1955,23 @@ UpdateBirdSprite:
     tax
     sep #$20
     lda BirdTileTab,x
+    sta tmp
+    rep #$20
+    lda skin
+    and #$00FF
+    tax
+    sep #$20
+    lda tmp
+    clc
+    adc SkinTile,x
     sta oamBuf+2
+    lda SkinAttr,x
+    sta oamBuf+3
     lda birdX
     sta oamBuf
     lda birdY+1
     dec a
     sta oamBuf+1
-    lda #$30            ; priority 3, palette 0
-    sta oamBuf+3
     rts
 
 ; ===============================================================
@@ -1452,11 +1990,11 @@ ClearText:
     sta textDirty
     rts
 
-; txtModeV: bit0 = big, bit1 = panel font, bits2-3 = palette
+; txtModeV: bit0 = big, bit1 = panel font, bits2-4 = palette
 SetMode:
     rep #$20
     lda txtModeV
-    and #$000C
+    and #$001C
     xba
     ora #$2000          ; priority
     sta txtAttr
@@ -1671,29 +2209,29 @@ DrawPanel:
     rep #$20
     lda #(8*32+8)*2
     sta txtPos
-    lda #453+$2400
+    lda #473+$2400
     sta tmp
-    lda #454+$2400
+    lda #474+$2400
     sta tmp2
-    lda #452+$2400
+    lda #472+$2400
     jsr PanelRow
     ldy #$0007
 @m:
     phy
-    lda #456+$2400
+    lda #476+$2400
     sta tmp
-    lda #457+$2400
+    lda #477+$2400
     sta tmp2
-    lda #455+$2400
+    lda #475+$2400
     jsr PanelRow
     ply
     dey
     bne @m
-    lda #459+$2400
+    lda #479+$2400
     sta tmp
-    lda #460+$2400
+    lda #480+$2400
     sta tmp2
-    lda #458+$2400
+    lda #478+$2400
     jsr PanelRow
     sep #$20
     rts
@@ -1859,21 +2397,38 @@ BirdTileTab:
     .db 0, 2, 4, 6, 8, 10, 12, 14, 32, 34, 36, 38, 40, 42, 44
 
 BaseTab:
-    .dw 0, 64, 236, 280
+    .dw 0, 64, 244, 292
+
+; string records: col, row, mode (bit0 big, bit1 panel, bits2-3 palette)
+SkinTile:
+    .db 0, 64, 128, 192, 0      ; first sprite tile of each bird (blood uses the 2nd name table)
+SkinAttr:
+    .db $30, $32, $34, $36, $39 ; priority 3 + palette (+ name table bit)
+SkinBitTab:
+    .db $01, $02, $04, $08, $10
+MenuRowY:
+    .db 92, 108, 124, 140, 156
+SpeedTab:
+    .db $40, $80, $C0           ; easy 1.25, medium 1.5, hard 1.75 px per frame
+GapTab:
+    .db 8, 7, 6                 ; gap height in tiles
+RangeTab:
+    .db 11, 12, 13              ; 19 - gap
+DiffBestOff:
+    .dw 12, 2, 14               ; SRAM offset of each difficulty's best score
+CodeSeq:
+    .dw $0800, $0800, $0400, $0400, $0200, $0100, $0200, $0100, $8000, $0080
 
 ; string records: col, row, mode (bit0 big, bit1 panel, bits2-3 palette)
 StrTitle1:
-    .db 10, 4, $09
+    .db 10, 3, $09
     .str "FLAPPY"
 StrTitle2:
-    .db 12, 6, $09
+    .db 12, 5, $09
     .str "BIRD"
 StrSub:
-    .db 10, 9, $0C
+    .db 10, 8, $0C
     .str "SNES EDITION"
-StrPressStart:
-    .db 10, 19, $00
-    .str "PRESS START"
 StrGetReady:
     .db 7, 5, $0D
     .str "GET READY"
@@ -1890,26 +2445,129 @@ StrBest:
     .db 14, 13, $06
     .str "BEST"
 StrNewBest:
-    .db 11, 18, $08
+    .db 11, 17, $08
     .str "NEW BEST!"
+StrNewBird:
+    .db 5, 19, $14
+    .str "NOVO PASSARO LIBERADO!"
 StrPressA:
     .db 8, 21, $00
     .str "PRESS A TO RETRY"
 StrPaused:
     .db 10, 12, $01
     .str "PAUSED"
-StrMusicL:
-    .db 4, 21, $00
-    .str "MUSICA <"
-StrMusicR:
-    .db 26, 21, $00
-    .str ">"
+StrCongrats:
+    .db 7, 7, $0D
+    .str "PARABENS!"
+StrPontos:
+    .db 12, 12, $00
+    .str "PONTOS!"
 StrLoading:
-    .db 13, 21, $00
+    .db 17, 14, $10
     .str "CARREGANDO  "
 StrCredit:
     .db 3, 26, $00
     .str "FEITO POR @FERNANDOKASUIA"
+
+; main menu
+LabelTab:
+    .dw LbStart, LbMusic, LbDiff, LbBird, LbCheat
+LabelSelTab:
+    .dw LsStart, LsMusic, LsDiff, LsBird, LsCheat
+LbStart:
+    .db 3, 12, $10
+    .str "INICIAR"
+LbMusic:
+    .db 3, 14, $10
+    .str "MUSICA"
+LbDiff:
+    .db 3, 16, $10
+    .str "DIFICULDADE"
+LbBird:
+    .db 3, 18, $10
+    .str "PASSARO"
+LbCheat:
+    .db 3, 20, $10
+    .str "TRAPACA"
+LsStart:
+    .db 3, 12, $14
+    .str "INICIAR"
+LsMusic:
+    .db 3, 14, $14
+    .str "MUSICA"
+LsDiff:
+    .db 3, 16, $14
+    .str "DIFICULDADE"
+LsBird:
+    .db 3, 18, $14
+    .str "PASSARO"
+LsCheat:
+    .db 3, 20, $14
+    .str "TRAPACA"
+ArrowTab:
+    .dw ArL1, ArR1, ArL2, ArR2, ArL3, ArR3
+ArL1:
+    .db 15, 14, $10
+    .str "<"
+ArR1:
+    .db 29, 14, $10
+    .str ">"
+ArL2:
+    .db 15, 16, $10
+    .str "<"
+ArR2:
+    .db 29, 16, $10
+    .str ">"
+ArL3:
+    .db 15, 18, $10
+    .str "<"
+ArR3:
+    .db 29, 18, $10
+    .str ">"
+; 16-byte value records
+DiffNames:
+    .db 17, 16, $10
+    .str "FACIL       "
+    .db 17, 16, $10
+    .str "MEDIO       "
+    .db 17, 16, $10
+    .str "DIFICIL     "
+SkinNames:
+    .db 17, 18, $10
+    .str "CLASSICO    "
+    .db 17, 18, $10
+    .str "SILVER BIRD "
+    .db 17, 18, $10
+    .str "SANCTO BIRD "
+    .db 17, 18, $10
+    .str "METAL BIRD  "
+    .db 17, 18, $10
+    .str "BLOOD BIRD  "
+CheatNames:
+    .db 17, 20, $10
+    .str "[ ] INATIVA "
+    .db 17, 20, $10
+    .str "[X] ATIVADA "
+HintTab:
+    .dw Hint1, Hint2, Hint3, Hint4
+Hint1:
+    .db 3, 22, $10
+    .str "SILVER BIRD COM 10 PONTOS"
+Hint2:
+    .db 3, 22, $10
+    .str "SANCTO BIRD COM 25 PONTOS"
+Hint3:
+    .db 3, 22, $10
+    .str "METAL BIRD COM 50 PONTOS"
+Hint4:
+    .db 3, 22, $10
+    .str "BLOOD BIRD COM 100 PONTOS"
+StrHintAll:
+    .db 3, 22, $10
+    .str "TODOS OS PASSAROS LIBERADOS"
+StrHintCheat:
+    .db 4, 22, $14
+    .str "TRAPACA - TUDO LIBERADO"
 
 ; generated by the builder: MUSIC_OPTS, ROM_SIZE_CODE, MusicNames, ApuLists
 ;@APU_LISTS@

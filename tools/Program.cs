@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing.Imaging;
 using System.IO;
@@ -59,7 +59,7 @@ public static class Program
         lists.Add(common.Concat(music).ToList());
         for (int k = 0; k < apu.Tracks.Count; k++)
         {
-            var cfg = addBlob("ApuCfg" + (k + 1), apu.Tracks[k].Cfg, apu.DirAddr + 36);
+            var cfg = addBlob("ApuCfg" + (k + 1), apu.Tracks[k].Cfg, apu.DirAddr + Sound.TrackDirOff);
             var trk = addBlob("ApuTrk" + (k + 1), apu.Tracks[k].Data, apu.T0);
             lists.Add(common.Concat(cfg).Concat(trk).ToList());
         }
@@ -81,15 +81,16 @@ public static class Program
         while (banks < bank + 1) banks *= 2;
         int sizeCode = (int)Math.Round(Math.Log(banks * 32, 2));
 
-        int opts = 4 + apu.Tracks.Count;
-        if (opts > 16) throw new Exception("at most 12 user tracks are supported");
+        // options: 0 random, 1 bird theme, 2-4 chiptunes, 5-8 bird themes, 9.. user tracks
+        int opts = 9 + apu.Tracks.Count;
+        if (opts > 32) throw new Exception("at most 23 user tracks are supported");
         var gen = new StringBuilder();
         gen.AppendLine("MUSIC_OPTS = " + opts);
         gen.AppendLine("ROM_SIZE_CODE = $" + sizeCode.ToString("X2"));
         gen.AppendLine("MusicNames:");
-        var names = new List<string> { "ALEATORIA", "CHIPTUNE 1", "CHIPTUNE 2", "CHIPTUNE 3" };
+        var names = new List<string> { "ALEATORIA", "TEMA PASSARO", "CHIPTUNE 1", "CHIPTUNE 2", "CHIPTUNE 3", "TEMA SILVER", "TEMA SANCTO", "TEMA METAL", "TEMA BLOOD" };
         for (int k = 0; k < apu.Tracks.Count; k++) names.Add("FAIXA " + (k + 1).ToString("D2"));
-        foreach (var nm in names) { gen.AppendLine("    .db 13, 21, $00"); gen.AppendLine("    .str \"" + nm.PadRight(12) + "\""); }
+        foreach (var nm in names) { gen.AppendLine("    .db 17, 14, $10"); gen.AppendLine("    .str \"" + nm.PadRight(12) + "\""); }
         gen.AppendLine("ApuLists:");
         for (int i = 0; i < lists.Count; i++) gen.AppendLine("    .dw ApuList" + i);
         for (int i = 0; i < lists.Count; i++)
@@ -163,18 +164,34 @@ public static class Tester
         }
     }
 
-    // fresh console; optional SRAM preset (music choice); runs to the first WAI
+    // fresh console; optional SRAM preset (music choice, cheat on); runs to the first WAI
     static void Boot(byte[] rom, int musicSel)
     {
         emu = new Emu(rom);
         if (musicSel >= 0)
         {
-            byte[] s = { 0x46, 0x42, 0, 0, 0xFF, 0xFF, 0, (byte)musicSel };
+            byte[] s = { 0x46, 0x42, 0, 0, 0xFF, 0xFF, 0, (byte)musicSel, 0, 0, 1, 1, 0, 0, 0, 0, 0x20 };
             Buffer.BlockCopy(s, 0, emu.Sram, 0, s.Length);
         }
         emu.Reset();
         long n = 0;
         while (!emu.Waiting) { emu.Step(); if (++n > 50000000) throw new Exception("boot never reached WAI"); }
+    }
+
+    // simple bot: aim for the middle of the next gap
+    static bool prevFlap;
+    static ushort Bot()
+    {
+        int scroll = W16("scrollX");
+        int left = (scroll + 67) & 0xFFFF;
+        int p = (left >> 7) + ((left & 127) > 31 ? 1 : 0);
+        int g = emu.Wram[sym["pipeGap"] + (p & 7)];
+        int target = g == 0xFF ? 100 : g * 8 + W16("gapPx") - 20;
+        int pix = emu.Wram[sym["birdY"] + 1];
+        int vel = (short)W16("velY");
+        bool flap = pix > target && vel >= 0 && !prevFlap;
+        prevFlap = flap;
+        return (ushort)(flap ? 0x0080 : 0);
     }
 
     public static int Run(string romPath, string symPath, string dir)
@@ -190,27 +207,61 @@ public static class Tester
         Directory.CreateDirectory(outDir);
         var apuImg = Sound.Build(Program.MusicDir(romPath));
 
-        Console.WriteLine("=== gameplay run (music: random) ===");
+        Console.WriteLine("=== gameplay run (first boot, medium, music random) ===");
         GameplayRun(rom);
 
-        Console.WriteLine("=== title selector run ===");
-        Boot(rom, 0);
-        for (int f = 0; f < 200; f++)
-        {
-            emu.Joy = (ushort)(f == 30 ? 0x0200 : 0);           // LEFT: random -> last track
-            emu.RunFrame();
-            if (f == 20) Shot("0_title_menu.png");
-            if (f == 35) Shot("0_title_menu_track.png");
-        }
-        Console.WriteLine("  musicSel=" + W8("musicSel") + " apuImage=" + W8("apuImage") + " song=$" + W8("song").ToString("X2") + " SRAM sel=" + emu.Sram[7]);
-        CheckTrack(apuImg, W8("apuImage"));
+        Console.WriteLine("=== menu run (secret code, birds, hard, 100 points) ===");
+        MenuRun(rom);
 
-        Console.WriteLine("=== audio renders ===");
-        for (int s = 1; s <= 3; s++) RenderRun(rom, s, 1250, "music_chiptune" + s + ".wav", apuImg);
-        if (apuImg.Tracks.Count > 0) RenderRun(rom, 4, 500, "music_track01_preview.wav", apuImg);
+        Console.WriteLine("=== audio renders (cheat on so every theme is available) ===");
+        string[] wavs = { "", "", "music_chiptune1.wav", "music_chiptune2.wav", "music_chiptune3.wav", "theme_silver.wav", "theme_sancto.wav", "theme_metal.wav", "theme_blood.wav" };
+        for (int s = 2; s <= 8; s++) RenderRun(rom, s, 1250, wavs[s], apuImg);
+        if (apuImg.Tracks.Count > 0) RenderRun(rom, 9, 500, "music_track01_preview.wav", apuImg);
 
         if (emu.Warn.Count == 0) Console.WriteLine("no timing warnings in last run");
         return 0;
+    }
+
+    static void MenuRun(byte[] rom)
+    {
+        Boot(rom, -1);
+        ushort[] code = { 0x0800, 0x0800, 0x0400, 0x0400, 0x0200, 0x0100, 0x0200, 0x0100, 0x8000, 0x0080 };
+        var script = new Dictionary<int, ushort>();
+        for (int i = 0; i < 10; i++) script[30 + i * 4] = code[i];
+        int[] downs = { 90, 94, 98, 102 }; foreach (int f in downs) script[f] = 0x0400;   // to TRAPACA
+        script[110] = 0x0080;                                                               // cheat off
+        script[120] = 0x0080;                                                               // cheat on again
+        script[130] = 0x0800;                                                               // up to PASSARO
+        script[140] = 0x0100; script[160] = 0x0100; script[180] = 0x0100; script[200] = 0x0100;
+        script[220] = 0x0200;                                                               // back to METAL
+        script[230] = 0x0800; script[240] = 0x0100;                                         // DIFICULDADE -> hard
+        script[260] = 0x1000;                                                               // START
+        script[280] = 0x0080;                                                               // first flap
+        string[] skinNames = { "classic", "silver", "sancto", "metal", "blood" };
+        int congratsAt = -1, overAt = -1;
+        for (int f = 0; f < 3000; f++)
+        {
+            int st = W8("state");
+            ushort input = 0;
+            if (script.ContainsKey(f)) input = script[f];
+            else if (st == 2 && f < 1800) input = Bot();
+            emu.Joy = input;
+            emu.RunFrame();
+            if (f == 20) Shot("m1_menu.png");
+            if (f == 80) { Shot("m2_menu_cheat.png"); Console.WriteLine("  after code: cheatOn=" + W8("cheatOn") + " menuItems=" + W8("menuItems") + " SRAM cheat=" + emu.Sram[11]); }
+            if (f == 116) { Shot("m3_cheat_off.png"); Console.WriteLine("  cheat off: cheatOn=" + W8("cheatOn") + " skin=" + W8("skin")); }
+            if (f == 150 || f == 170 || f == 190 || f == 210) Shot("m4_bird_" + skinNames[W8("skin")] + ".png");
+            if (f == 250) { Shot("m5_menu_final.png"); Console.WriteLine("  menu: skin=" + skinNames[W8("skin")] + " diff=" + W8("diff") + " cheat=" + W8("cheatOn")); }
+            if (f == 282) { emu.Wram[sym["score"]] = 99; emu.Wram[sym["score"] + 1] = 0; emu.Wram[sym["hundredCnt"]] = 99; }
+            if (congratsAt < 0 && W8("msgTimer") > 0) { congratsAt = f; Console.WriteLine("  frame " + f + ": congratulations shown at score " + W16("score") + " (state " + W8("state") + ")"); }
+            if (congratsAt >= 0 && f == congratsAt + 8) Shot("m6_congrats_metal_hard.png");
+            if (congratsAt >= 0 && f == congratsAt + 160) Console.WriteLine("  msgTimer after 160 frames: " + W8("msgTimer") + ", state " + W8("state") + " (game kept running)");
+            if (overAt < 0 && W8("state") == 4) overAt = f;
+            if (overAt >= 0 && f == overAt + 60) { Shot("m7_gameover_unlock.png"); break; }
+        }
+        Console.WriteLine("  final score " + W16("score") + ", best(hard) SRAM=" + (emu.Sram[14] | (emu.Sram[15] << 8)) + ", unlocked=$" + emu.Sram[8].ToString("X2") +
+            " newUnlock=$" + W8("newUnlock").ToString("X2") + ", gapPx=" + W16("gapPx") + " speed=$" + W8("speedSub").ToString("X2"));
+        foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
     }
 
     static void CheckTrack(Sound.Image img, int image)
@@ -222,7 +273,7 @@ public static class Tester
         for (int i = 0; i < img.Common.Length; i++)
         {
             int a = Sound.Org + i;
-            if (a >= img.DirAddr + 36 && a < img.DirAddr + 43) { if (emu.Apu.Ram[a] != t.Cfg[a - img.DirAddr - 36]) bad++; }
+            if (a >= img.DirAddr + Sound.TrackDirOff && a < img.DirAddr + Sound.TrackDirOff + 7) { if (emu.Apu.Ram[a] != t.Cfg[a - img.DirAddr - Sound.TrackDirOff]) bad++; }
             else if (emu.Apu.Ram[a] != img.Common[i]) bad++;
         }
         Console.WriteLine("  ARAM check for track " + image + ": " + (bad == 0 ? "OK" : bad + " bytes differ") + ", voice 7 pitch=$" +
@@ -241,7 +292,7 @@ public static class Tester
         foreach (int k in emu.Apu.Kon) for (int v = 0; v < 8; v++) if ((k & (1 << v)) != 0) kc[v]++;
         Console.WriteLine("  sel " + sel + ": " + wav + " " + (pcm.Length / 32000.0).ToString("F1") + " s, peak " + peak + ", rms " + rms.ToString("F0") +
             ", key-ons per voice [" + string.Join(",", kc) + "], song=$" + W8("song").ToString("X2"));
-        if (sel >= 4) CheckTrack(img, W8("apuImage"));
+        if (sel >= 9) CheckTrack(img, W8("apuImage"));
         WriteWav(Path.Combine(outDir, wav), pcm, 32000);
     }
 
@@ -251,7 +302,6 @@ public static class Tester
         string[] stName = { "TITLE", "READY", "PLAY", "DYING", "OVER" };
         int lastState = -1, lastScore = -1, overFrame = -1, restarts = 0, maxScore = 0, lastSong = -1, lastImg = -1;
         long maxMain = 0;
-        bool prevFlap = false;
         const int botEnd = 3200;
         for (int frame = 0; frame < 4400; frame++)
         {
@@ -259,19 +309,7 @@ public static class Tester
             ushort input = 0;
             if (frame >= 100 && frame < 103) input = 0x1000;          // START on title
             if (frame >= 160 && frame < 162) input = 0x0080;          // A: begin playing
-            if (st == 2 && frame < botEnd)
-            {
-                int scroll = W16("scrollX");
-                int left = (scroll + 67) & 0xFFFF;
-                int p = (left >> 7) + ((left & 127) > 31 ? 1 : 0);
-                int g = emu.Wram[sym["pipeGap"] + (p & 7)];
-                int target = g == 0xFF ? 100 : g * 8 + 36;
-                int pix = emu.Wram[sym["birdY"] + 1];
-                int vel = (short)W16("velY");
-                bool flap = pix > target && vel >= 0 && !prevFlap;
-                if (flap) input = 0x0080;
-                prevFlap = flap;
-            }
+            if (st == 2 && frame < botEnd) input = Bot();
             if (frame == 900) input = 0x1000;                          // pause
             if (frame == 960) input = 0x1000;                          // unpause
             if (st == 4 && overFrame >= 0 && frame == overFrame + 100 && restarts == 0) input = 0x0080;

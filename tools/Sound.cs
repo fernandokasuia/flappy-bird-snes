@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 
@@ -19,6 +19,8 @@ public static class Sound
     public const int Rate = 10000;                  // sound-effect sample rate (pitch $0500)
     public const int Org = 0x0200;
     public const int Top = 0xFFC0;                  // keep clear of the IPL ROM area
+    public const int TrackSrcn = 11;                // directory entry of the user track
+    public const int TrackDirOff = TrackSrcn * 4;   // entry + 3 config bytes are uploaded as one 7-byte block
     public static short[][] Pcm;
     public static string[] Names = { "flap", "point", "hit" };
     public static string[] SongNames = { "Sky Hop", "Pipe Dreams", "Feather Funk" };
@@ -37,7 +39,8 @@ public static class Sound
         Pcm = new[] { Flap(), Point(), Hit() };
         var sfx = new List<byte[]>();
         foreach (var p in Pcm) sfx.Add(Brr(p, false));
-        var inst = new List<byte[]> { Brr(Square(), true), Brr(Pulse25(), true), Brr(Triangle(), true), Brr(Kick(), false), Brr(Snare(), false), Brr(Hat(), false) };
+        // SRCN 3..10: square, pulse 25%, triangle, kick, snare, hi-hat, saw, sine
+        var inst = new List<byte[]> { Brr(Square(), true), Brr(Pulse25(), true), Brr(Triangle(), true), Brr(Kick(), false), Brr(Snare(), false), Brr(Hat(), false), Brr(Saw(), true), Brr(Sine(), true) };
 
         // pass 1: driver code to find where the directory goes
         var s = new SpcAsm();
@@ -46,13 +49,13 @@ public static class Sound
         EmitDriver(s, out dirPos, trkFix);
         int codeEnd = s.Here;
         int dirAddr = (codeEnd + 255) & ~255;
-        int sfxAt = dirAddr + 48;
+        int sfxAt = dirAddr + 64;
         int t0 = sfxAt;
         foreach (var b in sfx) t0 += b.Length;
         t0 = (t0 + 15) & ~15;
 
         s.B[dirPos] = (byte)(dirAddr >> 8);
-        foreach (int f in trkFix) { int v = dirAddr + 40 + s.B[f]; s.B[f] = (byte)v; s.B[f + 1] = (byte)(v >> 8); }
+        foreach (int f in trkFix) { int v = dirAddr + TrackDirOff + 4 + s.B[f]; s.B[f] = (byte)v; s.B[f + 1] = (byte)(v >> 8); }
         s.PadTo(t0);
         EmitMusic(s);
         var instAddr = new List<int>();
@@ -209,8 +212,8 @@ public static class Sound
         s.E(0x68, 0x00); s.Rel(0xD0, "ss0"); s.E(0x6F);
         s.L("ss0");
         s.E(0x68, 0x80); s.Rel(0xD0, "ss1");
-        // user track on voice 7: SRCN 9, direct gain, pitch/volume from the track config
-        s.E(0x8F, 0x74, 0xF2, 0x8F, 0x09, 0xF3);
+        // user track on voice 7: direct gain, pitch/volume from the track config
+        s.E(0x8F, 0x74, 0xF2, 0x8F, TrackSrcn, 0xF3);
         s.E(0x8F, 0x75, 0xF2, 0x8F, 0x00, 0xF3);
         s.E(0x8F, 0x77, 0xF2, 0x8F, 0x7F, 0xF3);
         s.E(0xE5); trkFix.Add(s.B.Count); s.E(0, 0);       // mov a,!trkcfg+0
@@ -332,6 +335,12 @@ public static class Sound
         s.E(5, 0xCF, 0xC8, 0);      // 1 bass (triangle)
         s.E(3, 0xCF, 0x6C, 0);      // 2 harmony (square, plucky)
         s.E(6, 0x8F, 0xE0, 1);      // 3 drums (samples 6,7,8)
+        s.E(3, 0x8A, 0xE0, 0);      // 4 organ (square, slow attack, full sustain)
+        s.E(9, 0xFF, 0xC5, 0);      // 5 guitar (saw, long sustain)
+        s.E(10, 0xFF, 0x2E, 0);     // 6 bell (sine, fast decay)
+        s.E(9, 0xCF, 0xAC, 0);      // 7 dark lead (saw)
+        s.E(4, 0x86, 0xE0, 0);      // 8 choir pad (pulse, slow attack)
+        s.E(9, 0xCF, 0xC8, 0);      // 9 saw bass
         s.L("pitch");
         for (int m = 36; m <= 96; m++)
         {
@@ -346,8 +355,8 @@ public static class Sound
             var sg = songs[i];
             s.L("song" + i);
             s.E((int)Math.Round(sg.Bpm / 60.0 * 4 * 256 / 50));
-            s.E(0, 2, 1, 3);                        // ch0 lead, ch1 harmony, ch2 bass, ch3 drums
-            s.E(0x40, 0x1C, 0x3C, 0x38);            // channel volumes
+            s.E(sg.Inst);                           // ch0 lead, ch1 harmony, ch2 bass, ch3 drums
+            s.E(sg.Vol);                            // channel volumes
             foreach (int o in sg.Order) s.Word("s" + i + "p" + o);
             s.E(0, 0);
             for (int p = 0; p < sg.Melody.Length; p++)
@@ -359,8 +368,15 @@ public static class Sound
     }
 
     // ------------------------------------------------ songs (original compositions)
-    class Song { public int Bpm; public string[] Chords; public string[] Melody; public string Drums; public int[] Order; }
+    // Harm: 0 = 8th-note arpeggio, 1 = held chord tones, 2 = 16th-note sparkle, 3 = power-chord chug
+    // Bass: 0 = root/octave/fifth, 1 = 8th-note chug, 2 = long notes
+    class Song
+    {
+        public int Bpm; public string[] Chords; public string[] Melody; public string Drums; public int[] Order;
+        public int[] Inst = { 0, 2, 1, 3 }; public int[] Vol = { 0x40, 0x1C, 0x3C, 0x38 }; public int Harm, Bass;
+    }
 
+    // song numbers: 1-3 chiptunes, 4 Silver, 5 Sancto, 6 Metal, 7 Blood
     static List<Song> Songs()
     {
         return new List<Song> {
@@ -391,6 +407,46 @@ public static class Sound
                     "E5 . G5 . C6 . . . E6 . . . D6 . C6 . D6 . . . . . F#5 . A5 . . . D6 . . ." },
                 Drums = "K . H K S . H . K K H . S . H S",
                 Order = new[] { 0, 1, 0, 2 } },
+            new Song {   // "Silver Lining" (Silver Bird) - D major, bells over a sparkling arpeggio
+                Bpm = 140,
+                Chords = new[] { "D", "A", "Bm", "G", "G", "A" },
+                Melody = new[] {
+                    "F#6 . . . E6 . D6 . A5 . . . D6 . F#6 . E6 . . . C#6 . . . A5 . . . E6 . . .",
+                    "D6 . . . F#6 . . . B5 . . . D6 . C#6 . B5 . . . D6 . . . G5 . . . B5 . . .",
+                    "G5 . B5 . D6 . G6 . F#6 . . . E6 . . . E6 . . . C#6 . A5 . E6 . . . - . . ." },
+                Drums = "K . H . S . H . K . H . S . H H",
+                Order = new[] { 0, 1, 0, 2 },
+                Inst = new[] { 6, 1, 1, 3 }, Vol = new[] { 0x4C, 0x16, 0x34, 0x2C }, Harm = 2 },
+            new Song {   // "Sanctus" (Sancto Bird) - D minor chant on organ
+                Bpm = 80,
+                Chords = new[] { "Dm", "C", "A#", "A", "Gm", "A" },
+                Melody = new[] {
+                    "D5 . . . F5 . . . A5 . . . G5 . F5 . E5 . . . G5 . . . C5 . . . E5 . . .",
+                    "F5 . . . E5 . D5 . A#4 . . . . . . . A4 . . . C#5 . . . E5 . . . A5 . . .",
+                    "G5 . . . F5 . . . D5 . . . E5 . F5 . E5 . . . . . . . C#5 . . . A4 . . ." },
+                Drums = "K . . . . . . . . . . . . . . .",
+                Order = new[] { 0, 1, 0, 2 },
+                Inst = new[] { 4, 8, 1, 3 }, Vol = new[] { 0x3C, 0x22, 0x38, 0x20 }, Harm = 1, Bass = 2 },
+            new Song {   // "Heavy Feathers" (Metal Bird) - E minor, guitars and double kick
+                Bpm = 176,
+                Chords = new[] { "E5", "E5", "C5", "D5", "C5", "D5" },
+                Melody = new[] {
+                    "E5 . G5 A5 B5 . A5 G5 E5 . D5 E5 G5 . E5 . E5 . G5 A5 B5 . D6 B5 A5 . G5 A5 B5 . . .",
+                    "C6 . B5 A5 G5 . A5 . D6 . C6 B5 A5 . F#5 . G5 . A5 B5 C6 . B5 . E6 . D6 . B5 . . .",
+                    "E6 . D6 . B5 . A5 . G5 . A5 . B5 . D6 . E6 . . . B5 . . . E6 . . . - . . ." },
+                Drums = "K K H K S K H K K K H K S K S S",
+                Order = new[] { 0, 1, 0, 2 },
+                Inst = new[] { 5, 5, 9, 3 }, Vol = new[] { 0x30, 0x1C, 0x2E, 0x3A }, Harm = 3, Bass = 1 },
+            new Song {   // "Crimson Moon" (Blood Bird) - C harmonic minor, dark and slow
+                Bpm = 96,
+                Chords = new[] { "Cm", "G#", "Fm", "G", "G#", "G" },
+                Melody = new[] {
+                    "C5 . . . D#5 . . . G5 . . . F5 . D#5 . G#5 . . . G5 . . . D#5 . . . C5 . . .",
+                    "F5 . . . G#5 . . . C6 . . . B5 . . . D5 . . . F5 . . . G5 . . . B4 . . .",
+                    "C6 . . . G#5 . . . F5 . . . D#5 . D5 . B4 . . . D5 . . . G5 . . . - . . ." },
+                Drums = "K . . . . . K . S . . . . . . .",
+                Order = new[] { 0, 1, 0, 2 },
+                Inst = new[] { 7, 8, 1, 3 }, Vol = new[] { 0x34, 0x1E, 0x3C, 0x34 }, Harm = 1, Bass = 2 },
         };
     }
 
@@ -425,17 +481,28 @@ public static class Sound
             rows[r * 4 + 3] = d == "K" ? 2 : (d == "S" ? 3 : (d == "H" ? 4 : 0));
         }
         int[] arp = { 0, -1, 7, 12, 7, -1, 0, -1 };     // -1 = chord third
-        int[] bassPat = { 0, 99, 1, 99, 12, 99, 1, 99, 7, 99, 1, 99, 12, 99, 7, 99 };   // 99 = hold, 1 = off
+        int[] bassStd = { 0, 99, 1, 99, 12, 99, 1, 99, 7, 99, 1, 99, 12, 99, 7, 99 };    // 99 = hold, 1 = off
+        int[] bassChug = { 0, 99, 0, 99, 0, 99, 12, 99, 0, 99, 0, 99, 0, 99, 7, 99 };
+        int[] bassLong = { 0, 99, 99, 99, 99, 99, 99, 99, 12, 99, 99, 99, 99, 99, 99, 99 };
+        int[] bassPat = sg.Bass == 1 ? bassChug : (sg.Bass == 2 ? bassLong : bassStd);
         for (int bar = 0; bar < 2; bar++)
         {
             string ch = sg.Chords[p * 2 + bar];
-            bool minor = ch.EndsWith("m");
-            int pc = Array.IndexOf(PcNames, minor ? ch.Substring(0, ch.Length - 1) : ch);
-            int third = minor ? 3 : 4;
-            for (int k = 0; k < 8; k++)
+            bool minor = ch.EndsWith("m"), power = ch.EndsWith("5");
+            int pc = Array.IndexOf(PcNames, (minor || power) ? ch.Substring(0, ch.Length - 1) : ch);
+            if (pc < 0) throw new Exception("bad chord " + ch);
+            int third = power ? 7 : (minor ? 3 : 4);
+            for (int k = 0; k < 16; k++)
             {
-                int iv = arp[k] < 0 ? third : arp[k];
-                rows[(bar * 16 + k * 2) * 4 + 1] = NoteByte(60 + pc + iv);
+                int r = (bar * 16 + k) * 4 + 1, note = -1;
+                switch (sg.Harm)
+                {
+                    case 0: if ((k & 1) == 0) { int iv = arp[k / 2]; note = 60 + pc + (iv < 0 ? third : iv); } break;
+                    case 1: if (k == 0) note = 60 + pc + third; else if (k == 8) note = 60 + pc + 7; break;
+                    case 2: { int[] sp = { 0, third, 7, 12 }; note = 72 + pc + sp[k & 3]; if (note > 96) note -= 12; break; }
+                    case 3: if ((k & 1) == 0) note = 48 + pc + ((k & 2) != 0 ? 7 : 0); break;
+                }
+                if (note >= 0) rows[r] = NoteByte(note);
             }
             for (int k = 0; k < 16; k++)
             {
@@ -517,6 +584,9 @@ public static class Sound
         for (int i = 0; i < 32; i++) r[i] = (short)Math.Round(7000 * (i < 16 ? (i - 8) / 8.0 : (24 - i) / 8.0));
         return r;
     }
+
+    static short[] Saw() { var r = new short[32]; for (int i = 0; i < 32; i++) r[i] = (short)Math.Round(-5000 + 10000 * i / 31.0); return r; }
+    static short[] Sine() { var r = new short[32]; for (int i = 0; i < 32; i++) r[i] = (short)Math.Round(6500 * Math.Sin(2 * Math.PI * i / 32)); return r; }
 
     // drums are rendered at 16 kHz (played at pitch $0800)
     const int DrumRate = 16000;

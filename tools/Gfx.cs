@@ -77,6 +77,9 @@ public static class Gfx
         p[5] = C(222, 216, 149); p[6] = C(196, 160, 98); p[7] = C(84, 56, 71);
         p[9] = C(250, 140, 40); p[10] = C(255, 255, 255); p[11] = C(84, 56, 71);
         p[13] = C(110, 210, 70); p[14] = C(255, 255, 255); p[15] = C(84, 56, 71);
+        // BG3 pal4: dark text with a white shadow, pal5: red text (readable over clouds); 4bpp palette 1 is unused
+        p[17] = C(52, 36, 56); p[18] = C(255, 255, 255); p[19] = C(255, 255, 255);
+        p[21] = C(206, 44, 20); p[22] = C(255, 255, 255); p[23] = C(255, 255, 255);
         // BG2 background (pal 2)
         p[33] = C(233, 252, 217); p[34] = C(206, 240, 214); p[35] = C(190, 228, 200); p[36] = C(156, 208, 176);
         p[37] = C(222, 244, 228); p[38] = C(120, 214, 104); p[39] = C(88, 190, 82); p[40] = C(66, 158, 70);
@@ -86,9 +89,17 @@ public static class Gfx
         // BG1 ground (pal 4)
         p[65] = C(84, 56, 71); p[66] = C(156, 230, 89); p[67] = C(115, 191, 46); p[68] = C(85, 128, 34);
         p[69] = C(222, 216, 149); p[70] = C(206, 190, 120); p[71] = C(228, 253, 139);
-        // sprite pal 0: bird
-        p[129] = C(56, 40, 48); p[130] = C(248, 196, 40); p[131] = C(252, 236, 150); p[132] = C(255, 255, 255);
-        p[133] = C(250, 104, 40); p[134] = C(214, 56, 36); p[135] = C(236, 220, 170);
+        // sprite palettes 0-4: one per bird skin (index 8-10 = skin accessories)
+        int[][][] skins = {
+            new[] { new[]{56,40,48}, new[]{248,196,40}, new[]{252,236,150}, new[]{255,255,255}, new[]{250,104,40}, new[]{214,56,36}, new[]{236,220,170}, new[]{0,0,0}, new[]{0,0,0} },          // classic
+            new[] { new[]{40,40,60}, new[]{170,180,198}, new[]{228,234,244}, new[]{255,255,255}, new[]{196,200,214}, new[]{120,124,144}, new[]{206,212,226}, new[]{255,255,255}, new[]{0,0,0} },  // silver
+            new[] { new[]{20,16,26}, new[]{44,38,54}, new[]{78,70,90}, new[]{255,255,255}, new[]{250,150,40}, new[]{200,80,30}, new[]{200,200,218}, new[]{255,214,60}, new[]{255,255,255} },     // sancto
+            new[] { new[]{10,10,12}, new[]{62,62,72}, new[]{112,112,124}, new[]{214,214,224}, new[]{200,204,216}, new[]{140,140,156}, new[]{150,150,166}, new[]{34,26,40}, new[]{8,8,10} },       // metal
+            new[] { new[]{48,0,8}, new[]{168,18,28}, new[]{220,70,70}, new[]{255,236,236}, new[]{236,214,196}, new[]{170,140,128}, new[]{232,176,176}, new[]{196,0,18}, new[]{255,40,40} },      // blood
+        };
+        for (int k = 0; k < skins.Length; k++)
+            for (int i = 0; i < skins[k].Length; i++)
+                p[128 + 16 * k + 1 + i] = C(skins[k][i][0], skins[k][i][1], skins[k][i][2]);
         return Words(p);
     }
 
@@ -276,10 +287,12 @@ public static class Gfx
         {'@', new[]{" ### ","#   #","# ###","# # #","# ###","#    "," ####"}},
         {'<', new[]{"   # ","  #  "," #   ","#    "," #   ","  #  ","   # "}},
         {'>', new[]{" #   ","  #  ","   # ","    #","   # ","  #  "," #   "}},
+        {'[', new[]{" ### "," #   "," #   "," #   "," #   "," #   "," ### "}},
+        {']', new[]{" ### ","   # ","   # ","   # ","   # ","   # "," ### "}},
     };
 
     // BG3 tile bases (must match BaseTab / panel tiles in game.asm)
-    public const int SmallBase = 0, BigBase = 64, PanelSmallBase = 236, PanelBigBase = 280, BorderBase = 452;
+    public const int SmallBase = 0, BigBase = 64, PanelSmallBase = 244, PanelBigBase = 292, BorderBase = 472;
 
     static bool On(char ch, int gx, int gy)
     {
@@ -397,9 +410,41 @@ public static class Gfx
         switch (c)
         {
             case 'K': return 1; case 'Y': return 2; case 'L': return 3; case 'W': return 4;
-            case 'O': return 5; case 'R': return 6; case 'D': return 7;
+            case 'O': return 5; case 'R': return 6; case 'D': return 7; case '8': return 8; case '9': return 9;
             default: return 0;
         }
+    }
+
+    // accessories drawn over the base bird (16x16, '.' = keep), before rotation
+    static readonly string[][] SkinOverlay = {
+        new string[0],
+        new[] {   // silver: sparkle
+            "................", "................", "................", "................",
+            "....8...........", "...888..........", "....8..........." },
+        new[] {   // sancto: halo + white collar
+            "......88888.....", ".....8.....8....", "................", "................",
+            "................", "................", "................", "................",
+            "................", ".......99.......", ".......99......." },
+        new[] {   // metal: spiky hair + sunglasses
+            ".....8..8..8....", "....88888888....", "...888888888....", "..88.....9999...",
+            "..8.....999999..", "..8.....99W999.." },
+        new[] {   // blood: red pupil, splatter, drips
+            "................", "................", "................", "................",
+            "................", "............9...", "............9...", "................",
+            ".....8..........", "....88..........", "................", "................",
+            "................", "................", ".....8...8......", ".....8.........." },
+    };
+
+    static int[,] SkinFrame(int skin, int wing)
+    {
+        int[,] f = BirdFrame(wing);
+        string[] o = SkinOverlay[skin];
+        for (int y = 0; y < o.Length; y++)
+        {
+            if (o[y].Length != 16) throw new Exception("overlay row width");
+            for (int x = 0; x < 16; x++) if (o[y][x] != '.') f[y, x] = Px(o[y][x]);
+        }
+        return f;
     }
 
     static int[,] BirdFrame(int wing)
@@ -432,20 +477,24 @@ public static class Gfx
         return d;
     }
 
+    // one 64-tile sheet per skin: skin k uses sprite tiles k*64 .. k*64+63
     static byte[] SprTiles()
     {
-        int[,] sheet = new int[32, 128];
-        double[] angles = { -25, 0, 30, 60, 90 };
-        for (int a = 0; a < 5; a++)
-            for (int w = 0; w < 3; w++)
-            {
-                int k = a * 3 + w;
-                int[,] f = Rotate(BirdFrame(w), angles[a]);
-                int ox = (k % 8) * 16, oy = (k / 8) * 16;
-                for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) sheet[oy + y, ox + x] = f[y, x];
-            }
         var t = new List<byte[]>();
-        for (int ty = 0; ty < 4; ty++) for (int tx = 0; tx < 16; tx++) t.Add(Tile4(sheet, tx * 8, ty * 8));
+        double[] angles = { -25, 0, 30, 60, 90 };
+        for (int skin = 0; skin < SkinOverlay.Length; skin++)
+        {
+            int[,] sheet = new int[32, 128];
+            for (int a = 0; a < 5; a++)
+                for (int w = 0; w < 3; w++)
+                {
+                    int k = a * 3 + w;
+                    int[,] f = Rotate(SkinFrame(skin, w), angles[a]);
+                    int ox = (k % 8) * 16, oy = (k / 8) * 16;
+                    for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) sheet[oy + y, ox + x] = f[y, x];
+                }
+            for (int ty = 0; ty < 4; ty++) for (int tx = 0; tx < 16; tx++) t.Add(Tile4(sheet, tx * 8, ty * 8));
+        }
         return Concat(t);
     }
 }
