@@ -3,6 +3,96 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 
+// APU model: the IPL boot ROM upload protocol, then an SPC700 interpreter
+// for the opcodes the sound driver uses. Logs DSP key-on writes.
+public class Apu
+{
+    public byte[] Ram = new byte[0x10000];
+    public byte[] In = new byte[4], Out = new byte[4];
+    public byte[] Dsp = new byte[128];
+    public int Mode;            // 0 = IPL waiting, 1 = IPL transfer, 2 = running uploaded code
+    public List<int> Kon = new List<int>();
+    public List<string> Log = new List<string>();
+    int dest, expect, dspAddr;
+    public int PC, A, X, SP;
+    bool Z, N, C;
+
+    public Apu() { Out[0] = 0xAA; Out[1] = 0xBB; }
+
+    public int CpuRead(int p) { if (Mode == 2) Run(20); return Out[p]; }
+
+    public void CpuWrite(int p, int v)
+    {
+        In[p] = (byte)v;
+        if (p != 0) return;
+        if (Mode == 0) { if (v == 0xCC) StartBlock(v); }
+        else if (Mode == 1)
+        {
+            if (v == (expect & 0xFF)) { Ram[dest & 0xFFFF] = In[1]; dest++; expect++; Out[0] = (byte)v; }
+            else
+            {
+                if (((v - (expect - 1)) & 0xFF) < 2 && In[1] == 0) Log.Add("WARNING: execute counter too close to last index");
+                StartBlock(v);
+            }
+        }
+    }
+
+    void StartBlock(int v)
+    {
+        int addr = In[2] | (In[3] << 8);
+        Out[0] = (byte)v;
+        if (In[1] == 0) { Mode = 2; PC = addr; Log.Add("IPL: execute $" + addr.ToString("X4") + " after " + expect + " bytes"); }
+        else { Mode = 1; dest = addr; expect = 0; Log.Add("IPL: block to $" + addr.ToString("X4")); }
+    }
+
+    int Rd(int a)
+    {
+        if (a >= 0xF4 && a <= 0xF7) return In[a - 0xF4];
+        if (a == 0xF3) return Dsp[dspAddr & 0x7F];
+        return Ram[a & 0xFFFF];
+    }
+
+    void Wr(int a, int v)
+    {
+        v &= 0xFF;
+        if (a == 0xF1) { if ((v & 0x10) != 0) In[0] = In[1] = 0; if ((v & 0x20) != 0) In[2] = In[3] = 0; }
+        else if (a == 0xF2) dspAddr = v;
+        else if (a == 0xF3) { Dsp[dspAddr & 0x7F] = (byte)v; if ((dspAddr & 0x7F) == 0x4C) Kon.Add(v); }
+        else if (a >= 0xF4 && a <= 0xF7) Out[a - 0xF4] = (byte)v;
+        else Ram[a & 0xFFFF] = (byte)v;
+    }
+
+    void NZ(int v) { Z = (v & 0xFF) == 0; N = (v & 0x80) != 0; }
+    void Cmp(int a, int b) { C = a >= b; NZ(a - b); }
+    int Imm() { return Ram[PC++ & 0xFFFF]; }
+    void Br(bool cond) { int d = (sbyte)Imm(); if (cond) PC = (PC + d) & 0xFFFF; }
+
+    public void Run(int n)
+    {
+        if (Mode != 2) return;
+        for (int i = 0; i < n; i++)
+        {
+            int op = Imm(), t;
+            switch (op)
+            {
+                case 0x20: break;                                   // clrp
+                case 0xCD: X = Imm(); NZ(X); break;                 // mov x,#
+                case 0xBD: SP = X; break;                           // mov sp,x
+                case 0xF5: t = Imm(); t |= Imm() << 8; A = Rd((t + X) & 0xFFFF); NZ(A); break; // mov a,!a+x
+                case 0x68: Cmp(A, Imm()); break;                    // cmp a,#
+                case 0x64: Cmp(A, Rd(Imm())); break;                // cmp a,d
+                case 0xF0: Br(Z); break;                            // beq
+                case 0xD0: Br(!Z); break;                           // bne
+                case 0x2F: Br(true); break;                         // bra
+                case 0xC4: Wr(Imm(), A); break;                     // mov d,a
+                case 0x3D: X = (X + 1) & 0xFF; NZ(X); break;        // inc x
+                case 0x8F: t = Imm(); Wr(Imm(), t); break;          // mov d,#
+                case 0xE4: A = Rd(Imm()); NZ(A); break;             // mov a,d
+                default: throw new Exception("SPC700 opcode $" + op.ToString("X2") + " not modelled at $" + ((PC - 1) & 0xFFFF).ToString("X4"));
+            }
+        }
+    }
+}
 // Minimal SNES emulator used only for automated testing of the ROM:
 // full 65816 core (binary mode), LoROM mapping, DMA, VRAM/CGRAM/OAM,
 // and a mode-1 renderer. Flags VRAM/CGRAM/OAM writes outside vblank.
@@ -27,6 +117,7 @@ public class Emu
     public int[] Bgsc = new int[4], Hofs = new int[4], Vofs = new int[4];
     public byte[] DmaR = new byte[0x80];
     public ushort Joy;
+    public Apu Apu = new Apu();
 
     const int FC = 1, FZ = 2, FI = 4, FD = 8, FX = 0x10, FM = 0x20, FV = 0x40, FN = 0x80;
 
@@ -46,6 +137,7 @@ public class Emu
         if ((bank & 0x7F) < 0x40)
         {
             if (a < 0x2000) return Wram[a];
+            if (a >= 0x2140 && a < 0x2180) return Apu.CpuRead(a & 3);
             if (a >= 0x2100 && a < 0x2200) return 0;
             if (a >= 0x4000 && a < 0x4400) return RegRead(a);
             if (a < 0x8000) return 0;
@@ -63,6 +155,7 @@ public class Emu
         if ((bank & 0x7F) < 0x40)
         {
             if (a < 0x2000) { Wram[a] = (byte)v; return; }
+            if (a >= 0x2140 && a < 0x2180) { Apu.CpuWrite(a & 3, v); return; }
             if (a >= 0x2100 && a < 0x2200) { PpuWrite(a, v); return; }
             if (a >= 0x4000 && a < 0x4400) { RegWrite(a, v); return; }
         }
@@ -445,6 +538,7 @@ public class Emu
             Step();
             if (Instr - start > 2000000) throw new Exception("frame never finished (hang) at " + Loc());
         }
+        Apu.Run(3000);
         return Instr - start;
     }
 

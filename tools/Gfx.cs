@@ -21,6 +21,7 @@ public static class Gfx
         blobs["bg2map"] = m2;
         blobs["bg3tiles"] = Bg3Tiles();
         blobs["sprtiles"] = SprTiles();
+        blobs["spc"] = Sound.Build();
         return blobs;
     }
 

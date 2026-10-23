@@ -33,6 +33,9 @@ WRIO     = $4201
 MDMAEN   = $420B
 HDMAEN   = $420C
 MEMSEL   = $420D
+APUIO0   = $2140
+APUIO1   = $2141
+APUIO2   = $2142
 RDNMI    = $4210
 HVBJOY   = $4212
 JOY1L    = $4218
@@ -84,6 +87,8 @@ capAT      = $44   ; word
 capBT      = $46   ; word
 gapRow     = $48   ; word
 pipeGap    = $50   ; 8 bytes, gap row per pipe slot ($FF = no pipe)
+sfxMask    = $58   ; voices to key on this frame
+sfxCount   = $59   ; command counter sent to the APU
 
 colBuf     = $0300 ; 24 tilemap words for one column
 oamBuf     = $0800 ; 544 bytes OAM shadow
@@ -103,6 +108,9 @@ GROUND_Y  = 178
 FLAP_MASK = $C8C0  ; B, Y, Up, A, X
 START_BTN = $1000
 ANY_BTN   = $D8C0
+SFX_FLAP  = $01
+SFX_POINT = $02
+SFX_HIT   = $04
 
 ; ===============================================================
 .bank 0
@@ -221,6 +229,8 @@ Reset:
     lda #Bg2Map >> 16
     jsr DmaVram
 
+    jsr SpcUpload
+
     ; PPU setup
     lda #$09            ; mode 1, BG3 on top
     sta BGMODE
@@ -289,6 +299,14 @@ MainLoop:
     jsr Dispatch
     jsr UpdateBirdSprite
     jsr UpdateFlash
+    lda sfxMask
+    beq @nosfx
+    sta APUIO1          ; voice mask first, then the new counter
+    inc sfxCount
+    lda sfxCount
+    sta APUIO0
+    stz sfxMask
+@nosfx:
     rep #$20
     stz joyPress
     sep #$20
@@ -353,8 +371,53 @@ DmaVram:
     sta MDMAEN
     rts
 
-InitOam:
+; Upload the APU image (driver + samples) through the IPL boot ROM, then run it
+SpcUpload:
     rep #$20
+@w:
+    lda APUIO0
+    cmp #$BBAA          ; IPL ready signature
+    bne @w
+    lda #$0200
+    sta APUIO2          ; destination address
+    sep #$20
+    lda #$01
+    sta APUIO1
+    lda #$CC
+    sta APUIO0
+@w2:
+    cmp APUIO0
+    bne @w2
+    ldx #$0000
+@lp:
+    lda.l SpcImage,x
+    sta APUIO1
+    txa
+    sta APUIO0
+@w3:
+    cmp APUIO0
+    bne @w3
+    inx
+    cpx #SpcImage_end - SpcImage
+    bne @lp
+    rep #$20
+    lda #$0200
+    sta APUIO2          ; entry point
+    sep #$20
+    stz APUIO1          ; 0 = execute
+    txa
+    inc a
+    bne @nz
+    inc a
+@nz:
+    sta APUIO0
+@w4:
+    cmp APUIO0
+    bne @w4
+    stz sfxCount
+    rts
+
+InitOam:    rep #$20
     ldx #$0000
 @l:
     lda #$F000          ; x=0, y=240 (off screen)
@@ -536,6 +599,8 @@ ReadyUpdate:
     jsr CurPipeQ
     sta lastPipe
     sep #$20
+    lda #SFX_FLAP
+    tsb sfxMask
     lda #ST_PLAY
     sta state
     jsr DrawScore
@@ -558,6 +623,9 @@ PlayUpdate:
     beq @nf
     lda #FLAP
     sta velY
+    sep #$20
+    lda #SFX_FLAP
+    tsb sfxMask
 @nf:
     sep #$20
     jsr ApplyGravity
@@ -599,6 +667,8 @@ Pause:
     rts
 
 Die:
+    lda #SFX_HIT
+    tsb sfxMask
     lda #31
     sta coldata
     lda #ST_DYING
@@ -1067,6 +1137,8 @@ CheckScore:
     inc a
     sta score
     sep #$20
+    lda #SFX_POINT
+    tsb sfxMask
     jmp DrawScore
 @no:
     .a16
@@ -1659,3 +1731,6 @@ Bg2Map:
 Bg2Tiles:
     .blob bg2tiles
 Bg2Tiles_end:
+SpcImage:
+    .blob spc
+SpcImage_end:

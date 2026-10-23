@@ -63,6 +63,17 @@ public static class Tester
         Console.WriteLine("  screenshot " + name);
     }
 
+    static void WriteWav(string path, List<short> s)
+    {
+        using (var w = new BinaryWriter(File.Create(path)))
+        {
+            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + s.Count * 2); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+            w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(Sound.Rate); w.Write(Sound.Rate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(s.Count * 2);
+            foreach (short v in s) w.Write(v);
+        }
+    }
+
     public static int Run(string romPath, string symPath, string outDir)
     {
         byte[] rom = File.ReadAllBytes(romPath);
@@ -141,6 +152,25 @@ public static class Tester
         }
         Console.WriteLine("max score reached: " + maxScore + ", best in WRAM: " + W16("best"));
         Console.WriteLine("SRAM: " + BitConverter.ToString(emu.Sram, 0, 6));
+        // ---- audio checks
+        foreach (var l in emu.Apu.Log) Console.WriteLine("APU " + l);
+        var kc = new int[3];
+        foreach (int k in emu.Apu.Kon) for (int v = 0; v < 3; v++) if ((k & (1 << v)) != 0) kc[v]++;
+        Console.WriteLine("APU key-ons: flap=" + kc[0] + " point=" + kc[1] + " hit=" + kc[2] + " (total writes " + emu.Apu.Kon.Count + ")");
+        Console.WriteLine("DSP: DIR=$" + emu.Apu.Dsp[0x5D].ToString("X2") + " FLG=$" + emu.Apu.Dsp[0x6C].ToString("X2") + " KOFF=$" + emu.Apu.Dsp[0x5C].ToString("X2") +
+            " MVOL=$" + emu.Apu.Dsp[0x0C].ToString("X2") + " V0 pitch=$" + (emu.Apu.Dsp[0x02] | (emu.Apu.Dsp[0x03] << 8)).ToString("X4"));
+        Sound.Build();
+        int dirBase = emu.Apu.Dsp[0x5D] << 8;
+        for (int i = 0; i < 3; i++)
+        {
+            int start = emu.Apu.Ram[dirBase + i * 4] | (emu.Apu.Ram[dirBase + i * 4 + 1] << 8);
+            var dec = Sound.DecodeBrr(emu.Apu.Ram, start);
+            short[] src = Sound.Pcm[i];
+            double sig = 0, err = 0;
+            for (int k = 0; k < src.Length; k++) { sig += (double)src[k] * src[k]; double e = dec[k] - src[k]; err += e * e; }
+            Console.WriteLine("sample " + Sound.Names[i] + ": $" + start.ToString("X4") + ", " + dec.Count + " samples, SNR " + (10 * Math.Log10(sig / Math.Max(1, err))).ToString("F1") + " dB");
+            WriteWav(Path.Combine(outDir, "sfx_" + Sound.Names[i] + ".wav"), dec);
+        }
         Console.WriteLine("max DMA bytes in one NMI: " + emu.MaxDmaBytesNmi + ", max NMI instructions: " + emu.MaxNmiInstr);
         Console.WriteLine("max main-loop instructions in one frame: " + maxMain);
         if (emu.Warn.Count == 0) Console.WriteLine("no timing warnings");
