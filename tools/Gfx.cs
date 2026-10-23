@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+// Generates all graphics (tiles, maps, palette) as binary blobs for the assembler
+public static class Gfx
+{
+    public static string Report = "";
+
+    static ushort C(int r, int g, int b) { return (ushort)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10)); }
+
+    public static Dictionary<string, byte[]> Build()
+    {
+        var blobs = new Dictionary<string, byte[]>();
+        blobs["palette"] = Palette();
+        blobs["bg1tiles"] = Bg1Tiles();
+        blobs["bg1map"] = Bg1Map();
+        byte[] t2, m2;
+        Bg2(out t2, out m2);
+        blobs["bg2tiles"] = t2;
+        blobs["bg2map"] = m2;
+        blobs["bg3tiles"] = Bg3Tiles();
+        blobs["sprtiles"] = SprTiles();
+        return blobs;
+    }
+
+    static byte[] Words(ushort[] w)
+    {
+        var b = new byte[w.Length * 2];
+        for (int i = 0; i < w.Length; i++) { b[2 * i] = (byte)w[i]; b[2 * i + 1] = (byte)(w[i] >> 8); }
+        return b;
+    }
+
+    static byte[] Concat(List<byte[]> l)
+    {
+        int n = 0; foreach (var b in l) n += b.Length;
+        var r = new byte[n]; int p = 0;
+        foreach (var b in l) { Buffer.BlockCopy(b, 0, r, p, b.Length); p += b.Length; }
+        return r;
+    }
+
+    public static byte[] Tile4(int[,] img, int x0, int y0)
+    {
+        byte[] t = new byte[32];
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+            {
+                int c = img[y0 + y, x0 + x]; int bit = 0x80 >> x;
+                if ((c & 1) != 0) t[y * 2] |= (byte)bit;
+                if ((c & 2) != 0) t[y * 2 + 1] |= (byte)bit;
+                if ((c & 4) != 0) t[16 + y * 2] |= (byte)bit;
+                if ((c & 8) != 0) t[16 + y * 2 + 1] |= (byte)bit;
+            }
+        return t;
+    }
+
+    public static byte[] Tile2(int[,] img, int x0, int y0)
+    {
+        byte[] t = new byte[16];
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+            {
+                int c = img[y0 + y, x0 + x]; int bit = 0x80 >> x;
+                if ((c & 1) != 0) t[y * 2] |= (byte)bit;
+                if ((c & 2) != 0) t[y * 2 + 1] |= (byte)bit;
+            }
+        return t;
+    }
+
+    // ------------------------------------------------------------ palette
+    static byte[] Palette()
+    {
+        var p = new ushort[256];
+        p[0] = C(78, 192, 202);                                              // sky (backdrop)
+        // BG3 text palettes (2bpp): pal0 white, pal1 panel, pal2 orange, pal3 green
+        p[1] = C(255, 255, 255); p[2] = C(84, 56, 71); p[3] = C(84, 56, 71);
+        p[5] = C(222, 216, 149); p[6] = C(196, 160, 98); p[7] = C(84, 56, 71);
+        p[9] = C(250, 140, 40); p[10] = C(255, 255, 255); p[11] = C(84, 56, 71);
+        p[13] = C(110, 210, 70); p[14] = C(255, 255, 255); p[15] = C(84, 56, 71);
+        // BG2 background (pal 2)
+        p[33] = C(233, 252, 217); p[34] = C(206, 240, 214); p[35] = C(190, 228, 200); p[36] = C(156, 208, 176);
+        p[37] = C(222, 244, 228); p[38] = C(120, 214, 104); p[39] = C(88, 190, 82); p[40] = C(66, 158, 70);
+        // BG1 pipes (pal 3)
+        p[49] = C(84, 56, 71); p[50] = C(228, 253, 139); p[51] = C(156, 230, 89); p[52] = C(115, 191, 46);
+        p[53] = C(85, 140, 34); p[54] = C(64, 110, 28);
+        // BG1 ground (pal 4)
+        p[65] = C(84, 56, 71); p[66] = C(156, 230, 89); p[67] = C(115, 191, 46); p[68] = C(85, 128, 34);
+        p[69] = C(222, 216, 149); p[70] = C(206, 190, 120); p[71] = C(228, 253, 139);
+        // sprite pal 0: bird
+        p[129] = C(56, 40, 48); p[130] = C(248, 196, 40); p[131] = C(252, 236, 150); p[132] = C(255, 255, 255);
+        p[133] = C(250, 104, 40); p[134] = C(214, 56, 36); p[135] = C(236, 220, 170);
+        return Words(p);
+    }
+
+    // ------------------------------------------------------------ BG1: pipes + ground
+    static int PipeShade(double t)
+    {
+        if (t < 0.08) return 3;
+        if (t < 0.22) return 2;
+        if (t < 0.40) return 3;
+        if (t < 0.66) return 4;
+        if (t < 0.86) return 5;
+        return 6;
+    }
+
+    static byte[] Bg1Tiles()
+    {
+        int[,] body = new int[8, 32];
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 32; x++)
+            {
+                int c;
+                if (x < 2 || x > 29) c = 0;
+                else if (x == 2 || x == 29) c = 1;
+                else c = PipeShade((x - 3) / 26.0);
+                body[y, x] = c;
+            }
+        int[,] cap = new int[16, 32];
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 32; x++)
+            {
+                int c;
+                if (x == 0 || x == 31 || y == 0 || y == 15) c = 1;
+                else c = PipeShade((x - 1) / 30.0);
+                if (y == 14 && c != 1) c = 5;
+                cap[y, x] = c;
+            }
+        int[,] ground = new int[32, 16];
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                int c;
+                if (y == 0) c = 1;
+                else if (y == 1) c = 7;
+                else if (y < 10) c = (((x + y) & 15) < 8) ? 2 : 3;
+                else if (y == 10) c = 4;
+                else if (y == 11) c = 6;
+                else c = 5;
+                ground[y, x] = c;
+            }
+        var tiles = new List<byte[]>();
+        tiles.Add(new byte[32]);
+        for (int i = 0; i < 4; i++) tiles.Add(Tile4(body, i * 8, 0));
+        for (int i = 0; i < 4; i++) tiles.Add(Tile4(cap, i * 8, 0));
+        for (int i = 0; i < 4; i++) tiles.Add(Tile4(cap, i * 8, 8));
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 2; c++) tiles.Add(Tile4(ground, c * 8, r * 8));
+        return Concat(tiles);
+    }
+
+    static byte[] Bg1Map()
+    {
+        var m = new ushort[2048];
+        for (int col = 0; col < 64; col++)
+            for (int row = 0; row < 32; row++)
+            {
+                ushort e = 0;
+                if (row >= 24) { int r = Math.Min(row - 24, 3); e = (ushort)((13 + r * 2 + (col & 1)) | (4 << 10)); }
+                m[(col >> 5) * 1024 + row * 32 + (col & 31)] = e;
+            }
+        return Words(m);
+    }
+
+    // ------------------------------------------------------------ BG2: clouds, city, bushes
+    static void Disc(int[,] img, int cx, int cy, int r, int c)
+    {
+        for (int y = cy - r; y <= cy + r; y++)
+        {
+            if (y < 0 || y >= 192) continue;
+            for (int x = cx - r; x <= cx + r; x++)
+            {
+                int dx = x - cx, dy = y - cy;
+                if (dx * dx + dy * dy <= r * r + r) img[y, ((x % 256) + 256) % 256] = c;
+            }
+        }
+    }
+
+    static void Bg2(out byte[] tiles, out byte[] map)
+    {
+        int[,] img = new int[224, 256];
+        var rnd = new Random(7);
+        var cl = new List<int[]>();
+        int nC = 13;
+        for (int k = 0; k < nC; k++) cl.Add(new[] { k * 256 / nC + rnd.Next(-4, 5), 136 + rnd.Next(-6, 5), 13 + rnd.Next(0, 9) });
+        foreach (var c in cl) Disc(img, c[0], c[1], c[2] + 1, 2);
+        foreach (var c in cl) Disc(img, c[0], c[1], c[2], 1);
+        for (int y = 138; y < 192; y++) for (int x = 0; x < 256; x++) img[y, x] = 1;
+
+        int bx = 0;
+        while (bx < 256)
+        {
+            int w = rnd.Next(14, 24);
+            if (256 - (bx + w) < 14) w = 256 - bx;
+            int top = rnd.Next(132, 162);
+            for (int y = top; y < 192; y++)
+                for (int x = bx; x < bx + w; x++)
+                {
+                    int c = 3;
+                    if (x >= bx + w - 2 || y == top) c = 4;
+                    else if (y > top + 2 && ((y - top - 3) % 5) < 2 && x > bx + 1 && x < bx + w - 3 && ((x - bx - 2) % 4) < 2) c = 5;
+                    img[y, x] = c;
+                }
+            bx += w;
+        }
+
+        var bl = new List<int[]>();
+        int nB = 13;
+        for (int k = 0; k < nB; k++) bl.Add(new[] { k * 256 / nB + rnd.Next(-4, 5), 178 + rnd.Next(-4, 3), 10 + rnd.Next(0, 7) });
+        foreach (var b in bl) Disc(img, b[0], b[1], b[2] + 1, 8);
+        foreach (var b in bl) Disc(img, b[0], b[1], b[2], 7);
+        foreach (var b in bl) Disc(img, b[0] - b[2] / 3, b[1] - b[2] / 3, b[2] / 2, 6);
+        for (int y = 186; y < 192; y++) for (int x = 0; x < 256; x++) img[y, x] = 7;
+
+        var list = new List<byte[]>();
+        var dict = new Dictionary<string, int>();
+        var m = new ushort[1024];
+        byte[] blank = new byte[32];
+        list.Add(blank); dict[Convert.ToBase64String(blank)] = 0;
+        for (int ty = 0; ty < 28; ty++)
+            for (int tx = 0; tx < 32; tx++)
+            {
+                byte[] t = Tile4(img, tx * 8, ty * 8);
+                string key = Convert.ToBase64String(t);
+                int idx;
+                if (!dict.TryGetValue(key, out idx)) { idx = list.Count; list.Add(t); dict[key] = idx; }
+                m[ty * 32 + tx] = (ushort)(idx | (2 << 10));
+            }
+        if (list.Count > 768) throw new Exception("BG2 has too many tiles: " + list.Count);
+        Report += "BG2 unique tiles: " + list.Count + "\n";
+        tiles = Concat(list);
+        map = Words(m);
+    }
+
+    // ------------------------------------------------------------ BG3: fonts + panel
+    static readonly Dictionary<char, string[]> Font = new Dictionary<char, string[]>
+    {
+        {' ', new[]{"     ","     ","     ","     ","     ","     ","     "}},
+        {'0', new[]{" ### ","#   #","#  ##","# # #","##  #","#   #"," ### "}},
+        {'1', new[]{"  #  "," ##  ","  #  ","  #  ","  #  ","  #  "," ### "}},
+        {'2', new[]{" ### ","#   #","    #","   # ","  #  "," #   ","#####"}},
+        {'3', new[]{"#####","   # ","  #  ","   # ","    #","#   #"," ### "}},
+        {'4', new[]{"   # ","  ## "," # # ","#  # ","#####","   # ","   # "}},
+        {'5', new[]{"#####","#    ","#### ","    #","    #","#   #"," ### "}},
+        {'6', new[]{"  ## "," #   ","#    ","#### ","#   #","#   #"," ### "}},
+        {'7', new[]{"#####","    #","   # ","  #  "," #   "," #   "," #   "}},
+        {'8', new[]{" ### ","#   #","#   #"," ### ","#   #","#   #"," ### "}},
+        {'9', new[]{" ### ","#   #","#   #"," ####","    #","   # "," ##  "}},
+        {'A', new[]{" ### ","#   #","#   #","#####","#   #","#   #","#   #"}},
+        {'B', new[]{"#### ","#   #","#   #","#### ","#   #","#   #","#### "}},
+        {'C', new[]{" ### ","#   #","#    ","#    ","#    ","#   #"," ### "}},
+        {'D', new[]{"#### ","#   #","#   #","#   #","#   #","#   #","#### "}},
+        {'E', new[]{"#####","#    ","#    ","#### ","#    ","#    ","#####"}},
+        {'F', new[]{"#####","#    ","#    ","#### ","#    ","#    ","#    "}},
+        {'G', new[]{" ### ","#   #","#    ","# ###","#   #","#   #"," ####"}},
+        {'H', new[]{"#   #","#   #","#   #","#####","#   #","#   #","#   #"}},
+        {'I', new[]{" ### ","  #  ","  #  ","  #  ","  #  ","  #  "," ### "}},
+        {'J', new[]{"  ###","   # ","   # ","   # ","   # ","#  # "," ##  "}},
+        {'K', new[]{"#   #","#  # ","# #  ","##   ","# #  ","#  # ","#   #"}},
+        {'L', new[]{"#    ","#    ","#    ","#    ","#    ","#    ","#####"}},
+        {'M', new[]{"#   #","## ##","# # #","# # #","#   #","#   #","#   #"}},
+        {'N', new[]{"#   #","#   #","##  #","# # #","#  ##","#   #","#   #"}},
+        {'O', new[]{" ### ","#   #","#   #","#   #","#   #","#   #"," ### "}},
+        {'P', new[]{"#### ","#   #","#   #","#### ","#    ","#    ","#    "}},
+        {'Q', new[]{" ### ","#   #","#   #","#   #","# # #","#  # "," ## #"}},
+        {'R', new[]{"#### ","#   #","#   #","#### ","# #  ","#  # ","#   #"}},
+        {'S', new[]{" ####","#    ","#    "," ### ","    #","    #","#### "}},
+        {'T', new[]{"#####","  #  ","  #  ","  #  ","  #  ","  #  ","  #  "}},
+        {'U', new[]{"#   #","#   #","#   #","#   #","#   #","#   #"," ### "}},
+        {'V', new[]{"#   #","#   #","#   #","#   #","#   #"," # # ","  #  "}},
+        {'W', new[]{"#   #","#   #","#   #","# # #","# # #","# # #"," # # "}},
+        {'X', new[]{"#   #","#   #"," # # ","  #  "," # # ","#   #","#   #"}},
+        {'Y', new[]{"#   #","#   #"," # # ","  #  ","  #  ","  #  ","  #  "}},
+        {'Z', new[]{"#####","    #","   # ","  #  "," #   ","#    ","#####"}},
+        {'!', new[]{"  #  ","  #  ","  #  ","  #  ","  #  ","     ","  #  "}},
+        {'-', new[]{"     ","     ","     ","#####","     ","     ","     "}},
+        {'.', new[]{"     ","     ","     ","     ","     "," ##  "," ##  "}},
+    };
+
+    static bool On(char ch, int gx, int gy)
+    {
+        string[] g = Font[ch];
+        if (g[gy].Length != 5) throw new Exception("font row width " + ch);
+        return g[gy][gx] == '#';
+    }
+
+    static int[,] Shadow(int[,] img, int size, Func<int, bool> src, int from, int to)
+    {
+        var copy = (int[,])img.Clone();
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                if (src(img[y, x]) && x + 1 < size && y + 1 < size && img[y + 1, x + 1] == from) copy[y + 1, x + 1] = to;
+        return copy;
+    }
+
+    static int[,] GlyphSmall(char ch, bool panel)
+    {
+        int[,] img = new int[8, 8];
+        if (panel) for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) img[y, x] = 1;
+        int fill = panel ? 3 : 1;
+        for (int gy = 0; gy < 7; gy++) for (int gx = 0; gx < 5; gx++) if (On(ch, gx, gy)) img[gy, gx + 1] = fill;
+        if (panel) return Shadow(img, 8, v => v == 3, 1, 2);
+        return Shadow(img, 8, v => v == 1, 0, 3);
+    }
+
+    static int[,] GlyphBig(char ch, bool panel)
+    {
+        int[,] img = new int[16, 16];
+        if (panel) for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) img[y, x] = 1;
+        int fill = panel ? 3 : 1;
+        for (int gy = 0; gy < 7; gy++)
+            for (int gx = 0; gx < 5; gx++)
+                if (On(ch, gx, gy))
+                    for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) img[1 + 2 * gy + dy, 2 + 2 * gx + dx] = fill;
+        if (panel) return Shadow(img, 16, v => v == 3, 1, 2);
+        // outline (8-neighbourhood) then drop shadow
+        var o = (int[,])img.Clone();
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                if (img[y, x] != 0) continue;
+                bool near = false;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int yy = y + dy, xx = x + dx;
+                        if (yy >= 0 && yy < 16 && xx >= 0 && xx < 16 && img[yy, xx] == 1) near = true;
+                    }
+                if (near) o[y, x] = 2;
+            }
+        return Shadow(o, 16, v => v == 1 || v == 2, 0, 3);
+    }
+
+    static byte[] Bg3Tiles()
+    {
+        var t = new List<byte[]>();
+        string gl = Assembler.Glyphs;
+        foreach (char ch in gl) t.Add(Tile2(GlyphSmall(ch, false), 0, 0));          // 0..39
+        while (t.Count < 64) t.Add(new byte[16]);
+        foreach (char ch in gl) { var b = GlyphBig(ch, false); t.Add(Tile2(b, 0, 0)); t.Add(Tile2(b, 8, 0)); t.Add(Tile2(b, 0, 8)); t.Add(Tile2(b, 8, 8)); } // 64..223
+        foreach (char ch in gl) t.Add(Tile2(GlyphSmall(ch, true), 0, 0));           // 224..263
+        foreach (char ch in gl) { var b = GlyphBig(ch, true); t.Add(Tile2(b, 0, 0)); t.Add(Tile2(b, 8, 0)); t.Add(Tile2(b, 0, 8)); t.Add(Tile2(b, 8, 8)); } // 264..423
+        int[,] p = new int[24, 24];
+        for (int y = 0; y < 24; y++)
+            for (int x = 0; x < 24; x++)
+            {
+                int c = 1;
+                if (x == 0 || y == 0 || x == 23 || y == 23) c = 3;
+                else if (x == 1 || y == 1 || x == 22 || y == 22) c = 2;
+                p[y, x] = c;
+            }
+        p[0, 0] = p[0, 23] = p[23, 0] = p[23, 23] = 0;
+        p[1, 1] = p[1, 22] = p[22, 1] = p[22, 22] = 3;
+        for (int ty = 0; ty < 3; ty++) for (int tx = 0; tx < 3; tx++) t.Add(Tile2(p, tx * 8, ty * 8)); // 424..432
+        Report += "BG3 tiles: " + t.Count + "\n";
+        return Concat(t);
+    }
+
+    // ------------------------------------------------------------ sprites: bird
+    static readonly string[] BirdBody = {
+        "......KKKKKK....",
+        "....KKYYYKWWK...",
+        "...KYYYYKWWWWK..",
+        "..KYYYYYKWWWKWK.",
+        ".KYYYYYYKWWWKWK.",
+        ".KYYYYYYYKWWWWK.",
+        ".KYYYYYYYYKKKKKK",
+        ".KYYYYYYYKOOOOOK",
+        "..KYYYLLKOKKKKK.",
+        "..KLLLLLLKRRRRK.",
+        "...KKLLLLLKKKKK.",
+        ".....KKKKK......",
+    };
+    static readonly string[][] Wings = {
+        new[]{ "..KKK..", ".KWWWK.", "KWWWWWK", "KWWWWDK", ".KKKKK." },
+        new[]{ ".KKKK..", "KWWWWK.", "KWWWWWK", "KDWWWDK", ".KDDDK." },
+        new[]{ ".KKKKK.", "KDWWWWK", "KWWWWWK", ".KWWWK.", "..KKK.." },
+    };
+    static readonly int[] WingRow = { 2, 4, 6 };
+
+    static int Px(char c)
+    {
+        switch (c)
+        {
+            case 'K': return 1; case 'Y': return 2; case 'L': return 3; case 'W': return 4;
+            case 'O': return 5; case 'R': return 6; case 'D': return 7;
+            default: return 0;
+        }
+    }
+
+    static int[,] BirdFrame(int wing)
+    {
+        int[,] f = new int[16, 16];
+        for (int y = 0; y < 12; y++)
+        {
+            if (BirdBody[y].Length != 16) throw new Exception("bird row width");
+            for (int x = 0; x < 16; x++) f[y + 2, x] = Px(BirdBody[y][x]);
+        }
+        string[] w = Wings[wing];
+        for (int y = 0; y < w.Length; y++)
+            for (int x = 0; x < w[y].Length; x++)
+                if (w[y][x] != '.') f[WingRow[wing] + y + 2, x] = Px(w[y][x]);
+        return f;
+    }
+
+    static int[,] Rotate(int[,] src, double deg)
+    {
+        double th = deg * Math.PI / 180, c = Math.Cos(th), s = Math.Sin(th);
+        int[,] d = new int[16, 16];
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                double dx = x + 0.5 - 8, dy = y + 0.5 - 8;
+                double sx = c * dx + s * dy + 8, sy = -s * dx + c * dy + 8;
+                int ix = (int)Math.Floor(sx), iy = (int)Math.Floor(sy);
+                if (ix >= 0 && ix < 16 && iy >= 0 && iy < 16) d[y, x] = src[iy, ix];
+            }
+        return d;
+    }
+
+    static byte[] SprTiles()
+    {
+        int[,] sheet = new int[32, 128];
+        double[] angles = { -25, 0, 30, 60, 90 };
+        for (int a = 0; a < 5; a++)
+            for (int w = 0; w < 3; w++)
+            {
+                int k = a * 3 + w;
+                int[,] f = Rotate(BirdFrame(w), angles[a]);
+                int ox = (k % 8) * 16, oy = (k / 8) * 16;
+                for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) sheet[oy + y, ox + x] = f[y, x];
+            }
+        var t = new List<byte[]>();
+        for (int ty = 0; ty < 4; ty++) for (int tx = 0; tx < 16; tx++) t.Add(Tile4(sheet, tx * 8, ty * 8));
+        return Concat(t);
+    }
+}

@@ -1,0 +1,8 @@
+# build output
+tools/*.exe
+*.sfc
+*.sym
+test-output/
+
+# personal music tracks (not distributed)
+music/*.spc
