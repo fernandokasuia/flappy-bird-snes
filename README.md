@@ -8,12 +8,21 @@ Made by [@Fernandokasuia](https://github.com/Fernandokasuia).
 
 ![Birds](docs/birds.png)
 
+![2 players, split screen](docs/splitscreen.png) ![SELECT menu](docs/select.png)
+
 ## Features
 
-- **5 birds**: Classic, Silver Bird, Sancto Bird, Metal Bird and Blood Bird. Unlock them by scoring 10, 25, 50 and 100 points in a single run.
+- **10 birds**: Classic, Silver Bird, Sancto Bird, Metal Bird, Blood Bird, Bronze Bird, Gold Bird, Fire Bird and Ice Bird, plus a secret one. Unlock them by scoring 10, 25, 50, 100, 150, 200, 250 and 300 points in a single run.
+  - **Bronze Bird**: a warrior's red plume and a bronze medal on a ribbon.
+  - **Gold Bird**: a jewelled crown and a shiny golden body.
+  - **Fire Bird**: a crest and tail of flames that flicker as it flaps.
+  - **Ice Bird**: a crystal crest, hanging icicles and drifting frost sparkles.
+- **OMEGA BIRD (secret)**: an apocalyptic bird with horns, a burning eye and embers rising from its wings. It is the **only bird with three lives**: when it crashes it comes back with its score intact. It has its own secret code on the main menu: the usual unlock-everything code does not unlock it, and it never shows up in the menu or in the hints until its code is entered.
+- **2 players, split screen**: press **START on controller 2** at any time (main menu or during a game) and the game switches to two players. The screen is split in two halves, each with its own pipes, scroll, bird, score and lives. Each player starts, dies and restarts on their own, and picks a bird with LEFT/RIGHT on their GET READY screen.
+- **SELECT menu** during a game: reset the match, change the difficulty, or go back to the main menu.
 - **3 difficulty levels**: Easy (wide gaps, slower), Medium and Hard (narrow gaps, faster), each with its own best score.
 - **Main menu** for difficulty, bird and music.
-- **Music**: 3 original chiptunes plus a theme song for each bird (silver bells, a church organ chant, heavy metal guitars, a dark harmonic-minor dirge). "Random" picks a new song every game, and "bird theme" follows the selected bird.
+- **Music**: 3 original chiptunes plus a theme song for each bird: silver bells, a church organ chant, heavy metal guitars, a dark harmonic-minor dirge, a proud brass march (Bronze), a triumphant fanfare (Gold), a fast Phrygian inferno (Fire), glassy crystal bells (Ice) and, for OMEGA BIRD, an end-of-the-world track with distorted power chords, heavy kick, snare and crash at 208 BPM. "Random" picks a new song every game, and "bird theme" follows the selected bird.
 - **Congratulations** message every 100 points, shown without pausing the game.
 - **Saves** high scores, unlocks and settings to battery-backed SRAM.
 - **Secret code** on the main menu that unlocks everything. Once it's active, a checkbox in the menu turns it off again.
@@ -25,9 +34,13 @@ Made by [@Fernandokasuia](https://github.com/Fernandokasuia).
 |---|---|
 | A / B / X / Y / Up | Flap |
 | Start | Start / pause |
+| Select | Options menu during a game (reset, difficulty, main menu) |
+| Start on controller 2 | Add player 2 (split screen) |
+| Left / Right (2 players, GET READY) | Choose your bird |
 | Up / Down (menu) | Select an option |
 | Left / Right (menu) | Change the value |
 | A (menu) | Start / toggle |
+| B or Select (options menu) | Close |
 
 ## Download
 
@@ -35,11 +48,18 @@ Grab the `.sfc` from [Releases](../../releases) and load it on your flash cart o
 
 ## Building
 
-You only need Windows, because the toolchain uses the C# compiler that ships with the .NET Framework.
+On Windows the toolchain uses the C# compiler that ships with the .NET Framework:
 
 ```
 powershell -ExecutionPolicy Bypass -File build.ps1          # builds flappy.sfc
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test    # also runs the automated tests, screenshots and audio renders
+```
+
+On Linux or macOS, install Mono (`mcs` and `mono`, plus `libgdiplus` for the screenshots) and run:
+
+```
+./build.sh          # builds flappy.sfc
+./build.sh --test   # also runs the automated tests
 ```
 
 ### Personal music tracks
@@ -57,7 +77,11 @@ Put up to 12 `.spc` files in `music/` and rebuild, and they appear in the menu a
 | `tools/Emu.cs`, `tools/Apu.cs` | SNES emulator used by the tests: 65816, PPU, IPL upload, SPC700 and an approximate S-DSP renderer |
 | `tools/Program.cs` | Build driver (packs audio images into ROM banks) and bot-driven tests |
 
-To swap music, the CPU asks the sound driver to jump back into the IPL boot ROM and then uploads a new audio image, which takes under a second. The test suite plays the game with a bot inside the emulator. It flags any VRAM, CGRAM or OAM write outside vblank, checks every audio upload byte by byte, and renders each song to WAV.
+To swap music, the CPU asks the sound driver to jump back into the IPL boot ROM and then uploads a new audio image, which takes under a second.
+
+The split screen uses HDMA: at line 112 it switches BG1 to player 2's tilemap and changes the BG1/BG2 scroll, so each half scrolls on its own. Every player-specific variable lives in one block of the direct page, and in 2-player mode the game swaps that block with each player's saved copy, so the same code runs both players. Only the chosen birds' graphics are kept in VRAM: each player has a sprite slot and palette, and the game uploads the bird there during vblank when it changes.
+
+The test suite plays the game with a bot inside the emulator (one bot per player in 2-player mode). It flags any VRAM, CGRAM or OAM write outside vblank, checks every audio upload byte by byte, renders each song to WAV, and checks the OMEGA code, the lives, the SELECT menu and the split screen. It ends with `ALL CHECKS PASSED` or the number of failures.
 
 ---
 Fan-made tribute. Not affiliated with the original Flappy Bird or with Nintendo.

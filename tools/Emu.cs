@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -27,7 +27,8 @@ public class Emu
     public bool CgHi, NmiFlag;
     public int[] Bgsc = new int[4], Hofs = new int[4], Vofs = new int[4];
     public byte[] DmaR = new byte[0x80];
-    public ushort Joy;
+    public ushort Joy, Joy2;
+    public int Hdmaen;
     public Apu Apu = new Apu();
 
     const int FC = 1, FZ = 2, FI = 4, FD = 8, FX = 0x10, FM = 0x20, FV = 0x40, FN = 0x80;
@@ -82,6 +83,8 @@ public class Emu
         if (a == 0x4212) return 0;
         if (a == 0x4218) return Joy & 0xFF;
         if (a == 0x4219) return Joy >> 8;
+        if (a == 0x421A) return Joy2 & 0xFF;
+        if (a == 0x421B) return Joy2 >> 8;
         if (a >= 0x4300 && a < 0x4380) return DmaR[a - 0x4300];
         return 0;
     }
@@ -89,6 +92,7 @@ public class Emu
     void RegWrite(int a, int v)
     {
         if (a == 0x4200) Nmitimen = v;
+        else if (a == 0x420C) Hdmaen = v;
         else if (a == 0x420B) DoDma(v);
         else if (a >= 0x4300 && a < 0x4380) DmaR[a - 0x4300] = (byte)v;
     }
@@ -525,10 +529,40 @@ public class Emu
             }
         }
         var bmp = new Bitmap(256 * scale, 224 * scale, PixelFormat.Format24bppRgb);
+        // HDMA: per-line register writes (only the BG map/scroll registers the game uses)
+        int[] saveH = (int[])Hofs.Clone(), saveV = (int[])Vofs.Clone(), saveSc = (int[])Bgsc.Clone();
+        int saveLatch = ScrollLatch;
+        var hAddr = new int[8]; var hCnt = new int[8]; var hDo = new bool[8]; var hOn = new bool[8];
+        for (int ch = 0; ch < 8; ch++)
+        {
+            if ((Hdmaen & (1 << ch)) == 0) continue;
+            if ((DmaR[ch * 16] & 0x40) != 0) throw new Exception("indirect HDMA not supported");
+            hOn[ch] = true; hAddr[ch] = DmaR[ch * 16 + 2] | (DmaR[ch * 16 + 3] << 8);
+        }
+        Func<int, int> hRead = (ch) => { int v = Read((DmaR[ch * 16 + 4] << 16) | hAddr[ch]); hAddr[ch] = (hAddr[ch] + 1) & 0xFFFF; return v; };
+        for (int ch = 0; ch < 8; ch++) if (hOn[ch]) { hCnt[ch] = hRead(ch); if (hCnt[ch] == 0) hOn[ch] = false; hDo[ch] = true; }
         bool forced = (Inidisp & 0x80) != 0;
         int bright = Inidisp & 15;
         bool bg3top = (Bgmode & 8) != 0;
         for (int y = 0; y < 224; y++)
+        {
+            for (int ch = 0; ch < 8; ch++)
+            {
+                if (!hOn[ch]) continue;
+                if (hDo[ch])
+                {
+                    int[] pat = DmaPat[DmaR[ch * 16] & 7];
+                    foreach (int k in pat) HdmaWrite(0x2100 + ((DmaR[ch * 16 + 1] + k) & 0xFF), hRead(ch));
+                }
+                hCnt[ch]--;
+                hDo[ch] = (hCnt[ch] & 0x80) != 0;
+                if ((hCnt[ch] & 0x7F) == 0)
+                {
+                    hCnt[ch] = hRead(ch);
+                    if (hCnt[ch] == 0) hOn[ch] = false;
+                    hDo[ch] = true;
+                }
+            }
             for (int x = 0; x < 256; x++)
             {
                 int bestZ = 0, color = 0, layer = 5;
@@ -554,6 +588,21 @@ public class Emu
                 Color col = Color.FromArgb(r * 255 / 31, g * 255 / 31, b * 255 / 31);
                 for (int dy = 0; dy < scale; dy++) for (int dx = 0; dx < scale; dx++) bmp.SetPixel(x * scale + dx, y * scale + dy, col);
             }
+        }
+        Hofs = saveH; Vofs = saveV; Bgsc = saveSc; ScrollLatch = saveLatch;
         return bmp;
+    }
+
+    void HdmaWrite(int a, int v)
+    {
+        if (a >= 0x2107 && a <= 0x210A) Bgsc[a - 0x2107] = v;
+        else if (a >= 0x210D && a <= 0x2114)
+        {
+            int i = a - 0x210D, bg = i >> 1;
+            int val = ((v << 8) | ScrollLatch) & 0x3FF;
+            ScrollLatch = v;
+            if ((i & 1) == 0) Hofs[bg] = val; else Vofs[bg] = val;
+        }
+        else throw new Exception("HDMA to unsupported register " + a.ToString("X4"));
     }
 }

@@ -21,6 +21,7 @@ public static class Gfx
         blobs["bg2map"] = m2;
         blobs["bg3tiles"] = Bg3Tiles();
         blobs["sprtiles"] = SprTiles();
+        blobs["skinpal"] = SkinPal();
         return blobs;
     }
 
@@ -89,17 +90,33 @@ public static class Gfx
         // BG1 ground (pal 4)
         p[65] = C(84, 56, 71); p[66] = C(156, 230, 89); p[67] = C(115, 191, 46); p[68] = C(85, 128, 34);
         p[69] = C(222, 216, 149); p[70] = C(206, 190, 120); p[71] = C(228, 253, 139);
-        // sprite palettes 0-4: one per bird skin (index 8-10 = skin accessories)
-        int[][][] skins = {
-            new[] { new[]{56,40,48}, new[]{248,196,40}, new[]{252,236,150}, new[]{255,255,255}, new[]{250,104,40}, new[]{214,56,36}, new[]{236,220,170}, new[]{0,0,0}, new[]{0,0,0} },          // classic
-            new[] { new[]{40,40,60}, new[]{170,180,198}, new[]{228,234,244}, new[]{255,255,255}, new[]{196,200,214}, new[]{120,124,144}, new[]{206,212,226}, new[]{255,255,255}, new[]{0,0,0} },  // silver
-            new[] { new[]{20,16,26}, new[]{44,38,54}, new[]{78,70,90}, new[]{255,255,255}, new[]{250,150,40}, new[]{200,80,30}, new[]{200,200,218}, new[]{255,214,60}, new[]{255,255,255} },     // sancto
-            new[] { new[]{10,10,12}, new[]{62,62,72}, new[]{112,112,124}, new[]{214,214,224}, new[]{200,204,216}, new[]{140,140,156}, new[]{150,150,166}, new[]{34,26,40}, new[]{8,8,10} },       // metal
-            new[] { new[]{48,0,8}, new[]{168,18,28}, new[]{220,70,70}, new[]{255,236,236}, new[]{236,214,196}, new[]{170,140,128}, new[]{232,176,176}, new[]{196,0,18}, new[]{255,40,40} },      // blood
-        };
-        for (int k = 0; k < skins.Length; k++)
-            for (int i = 0; i < skins[k].Length; i++)
-                p[128 + 16 * k + 1 + i] = C(skins[k][i][0], skins[k][i][1], skins[k][i][2]);
+        // sprite palettes 0-1 belong to the two player slots; the game uploads the chosen bird's colours
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < SkinColors[0].Length; i++)
+                p[128 + 16 * k + 1 + i] = C(SkinColors[0][i][0], SkinColors[0][i][1], SkinColors[0][i][2]);
+        return Words(p);
+    }
+
+    // colours 1-12 of each bird: K outline, Y body, L belly, W wing/eye, O beak, R mouth, D wing shade, 8-12 accessories
+    static readonly int[][][] SkinColors = {
+        new[] { new[]{56,40,48}, new[]{248,196,40}, new[]{252,236,150}, new[]{255,255,255}, new[]{250,104,40}, new[]{214,56,36}, new[]{236,220,170}, new[]{0,0,0}, new[]{0,0,0} },          // classic
+        new[] { new[]{40,40,60}, new[]{170,180,198}, new[]{228,234,244}, new[]{255,255,255}, new[]{196,200,214}, new[]{120,124,144}, new[]{206,212,226}, new[]{255,255,255}, new[]{0,0,0} },  // silver
+        new[] { new[]{20,16,26}, new[]{44,38,54}, new[]{78,70,90}, new[]{255,255,255}, new[]{250,150,40}, new[]{200,80,30}, new[]{200,200,218}, new[]{255,214,60}, new[]{255,255,255} },     // sancto
+        new[] { new[]{10,10,12}, new[]{62,62,72}, new[]{112,112,124}, new[]{214,214,224}, new[]{200,204,216}, new[]{140,140,156}, new[]{150,150,166}, new[]{34,26,40}, new[]{8,8,10} },       // metal
+        new[] { new[]{48,0,8}, new[]{168,18,28}, new[]{220,70,70}, new[]{255,236,236}, new[]{236,214,196}, new[]{170,140,128}, new[]{232,176,176}, new[]{196,0,18}, new[]{255,40,40} },      // blood
+        new[] { new[]{62,30,12}, new[]{196,116,52}, new[]{238,184,120}, new[]{250,236,214}, new[]{230,120,40}, new[]{150,40,24}, new[]{214,160,104}, new[]{246,176,84}, new[]{170,24,28}, new[]{120,62,24} },   // bronze: medal + plume
+        new[] { new[]{96,62,0}, new[]{255,200,32}, new[]{255,240,150}, new[]{255,255,255}, new[]{255,134,0}, new[]{196,40,20}, new[]{232,176,40}, new[]{255,222,60}, new[]{224,0,48}, new[]{255,255,255}, new[]{60,140,255} }, // gold: crown + jewels
+        new[] { new[]{60,8,0}, new[]{236,74,18}, new[]{255,176,56}, new[]{255,236,196}, new[]{255,220,0}, new[]{140,0,0}, new[]{232,124,44}, new[]{255,244,96}, new[]{255,146,0}, new[]{214,24,0} },          // fire: living flames
+        new[] { new[]{20,44,96}, new[]{140,206,248}, new[]{226,248,255}, new[]{255,255,255}, new[]{84,146,222}, new[]{36,78,160}, new[]{184,222,250}, new[]{236,255,255}, new[]{255,255,255}, new[]{96,196,255} },  // ice: crystals + frost
+        new[] { new[]{6,0,8}, new[]{46,14,56}, new[]{112,16,30}, new[]{84,66,100}, new[]{156,146,132}, new[]{255,96,0}, new[]{34,20,48}, new[]{236,226,196}, new[]{255,28,0}, new[]{255,214,40}, new[]{150,0,40} },  // OMEGA: horns, burning eye, embers
+    };
+
+    static byte[] SkinPal()
+    {
+        var p = new ushort[16 * SkinColors.Length];
+        for (int k = 0; k < SkinColors.Length; k++)
+            for (int i = 0; i < SkinColors[k].Length; i++)
+                p[16 * k + 1 + i] = C(SkinColors[k][i][0], SkinColors[k][i][1], SkinColors[k][i][2]);
         return Words(p);
     }
 
@@ -411,6 +428,7 @@ public static class Gfx
         {
             case 'K': return 1; case 'Y': return 2; case 'L': return 3; case 'W': return 4;
             case 'O': return 5; case 'R': return 6; case 'D': return 7; case '8': return 8; case '9': return 9;
+            case 'a': return 10; case 'b': return 11; case 'c': return 12;
             default: return 0;
         }
     }
@@ -433,18 +451,68 @@ public static class Gfx
             "................", "............9...", "............9...", "................",
             ".....8..........", "....88..........", "................", "................",
             "................", "................", ".....8...8......", ".....8.........." },
+        new[] {   // bronze: warrior plume and a medal on a ribbon
+            "......999.......", ".....99999......", "................", "................",
+            "................", "................", "................", "................",
+            "................", "......9.9.......", ".......9........", "......888.......",
+            "......8a8.......", ".......8........" },
+        new[] {   // gold: crown with jewels, shiny body
+            "......8.8.8.....", "......88888.....", "......8b898.....", "................",
+            "...a............", "..aaa...........", "...a............" },
+        new[] {   // fire: base of the flame crest (the tips flicker, see SkinAnim)
+            "................", "................", "......aaa.......", ".......9........" },
+        new[] {   // ice: crystal crest and icicles
+            ".....8....8.....", ".....88.a88.....", "................", "................",
+            "................", "................", "................", "................",
+            "................", "................", "................", "................",
+            "................", "................", "......a.a.a.....", ".......a........" },
+        new[] {   // OMEGA: horns, burning eye, spiked back, blood-red markings
+            "...8.......8....", "...88.....88....", "....88....88....", "..........99....",
+            ".........9999...", ".........99a9...", "8........99a9...", "..........9999..",
+            "8...............", "................", "...b..b.........", "................",
+            "8..............." },
+    };
+
+    // per-wing-frame accessories, so these birds animate while flapping
+    static readonly Dictionary<int, string[][]> SkinAnim = new Dictionary<int, string[][]> {
+        { 7, new[] {    // fire: the crest and tail burn
+            new[] { "......8..9......", ".....989.98.....", "", "", "", "", "", "", "a...............", "9a..............", "8..............." },
+            new[] { ".......9..8.....", "......898.9.....", "", "", "", "", "", "", "................", "a9..............", "98..............", "a..............." },
+            new[] { ".....9...8......", "......99889.....", "", "", "", "", "", "", "9...............", "8a..............", "a..............." },
+        } },
+        { 8, new[] {    // ice: frost sparkles drift around the body
+            new[] { "", "", "", "..9.............", "", "", "", "", "", "", "", "...........9...." },
+            new[] { "", "", "", "", "", "...9............", "", "", "", "", "", "", "", "..............9." },
+            new[] { "", "", "9...............", "", "", "", "", "", "", "", "", "", ".........9......" },
+        } },
+        { 9, new[] {    // OMEGA: embers rise from the wings and tail
+            new[] { "..a.............", "", "", "", "", "", "", "", "", "", "", "", "", "..a.......9.....", "", "...9............" },
+            new[] { "..........a.....", "", "", "", "", "", "", "", "", "", "", "", "", "....9...........", "..a.........a...", "" },
+            new[] { "a...............", "", "", "", "", "", "", "", "", "", "", "", "", "", "....a.....9.....", ".9.............." },
+        } },
     };
 
     static int[,] SkinFrame(int skin, int wing)
     {
         int[,] f = BirdFrame(wing);
-        string[] o = SkinOverlay[skin];
+        Overlay(f, SkinOverlay[skin]);
+        string[][] anim;
+        if (SkinAnim.TryGetValue(skin, out anim)) Overlay(f, anim[wing]);
+        if (skin == 9)      // OMEGA: dark wings with a red edge
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 8; x++)
+                    if (f[y, x] == 7) f[y, x] = 11;
+        return f;
+    }
+
+    static void Overlay(int[,] f, string[] o)
+    {
         for (int y = 0; y < o.Length; y++)
         {
+            if (o[y].Length == 0) continue;
             if (o[y].Length != 16) throw new Exception("overlay row width");
             for (int x = 0; x < 16; x++) if (o[y][x] != '.') f[y, x] = Px(o[y][x]);
         }
-        return f;
     }
 
     static int[,] BirdFrame(int wing)
@@ -477,7 +545,7 @@ public static class Gfx
         return d;
     }
 
-    // one 64-tile sheet per skin: skin k uses sprite tiles k*64 .. k*64+63
+    // one 64-tile (2 KB) sheet per bird; the game copies the chosen one into a sprite slot
     static byte[] SprTiles()
     {
         var t = new List<byte[]>();

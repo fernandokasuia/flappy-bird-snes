@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing.Imaging;
 using System.IO;
@@ -81,14 +81,17 @@ public static class Program
         while (banks < bank + 1) banks *= 2;
         int sizeCode = (int)Math.Round(Math.Log(banks * 32, 2));
 
-        // options: 0 random, 1 bird theme, 2-4 chiptunes, 5-8 bird themes, 9.. user tracks
-        int opts = 9 + apu.Tracks.Count;
-        if (opts > 32) throw new Exception("at most 23 user tracks are supported");
+        // options: 0 random, 1 bird theme, 2-4 chiptunes, 5-13 bird themes, 14.. user tracks
+        const int firstTrack = 14;
+        int opts = firstTrack + apu.Tracks.Count;
+        if (opts > 32) throw new Exception("at most " + (32 - firstTrack) + " user tracks are supported");
         var gen = new StringBuilder();
         gen.AppendLine("MUSIC_OPTS = " + opts);
+        gen.AppendLine("FIRST_TRACK = " + firstTrack);
         gen.AppendLine("ROM_SIZE_CODE = $" + sizeCode.ToString("X2"));
         gen.AppendLine("MusicNames:");
-        var names = new List<string> { "ALEATORIA", "TEMA PASSARO", "CHIPTUNE 1", "CHIPTUNE 2", "CHIPTUNE 3", "TEMA SILVER", "TEMA SANCTO", "TEMA METAL", "TEMA BLOOD" };
+        var names = new List<string> { "ALEATORIA", "TEMA PASSARO", "CHIPTUNE 1", "CHIPTUNE 2", "CHIPTUNE 3", "TEMA SILVER", "TEMA SANCTO", "TEMA METAL", "TEMA BLOOD",
+            "TEMA BRONZE", "TEMA GOLD", "TEMA FIRE", "TEMA ICE", "TEMA OMEGA" };
         for (int k = 0; k < apu.Tracks.Count; k++) names.Add("FAIXA " + (k + 1).ToString("D2"));
         foreach (var nm in names) { gen.AppendLine("    .db 17, 14, $10"); gen.AppendLine("    .str \"" + nm.PadRight(12) + "\""); }
         gen.AppendLine("ApuLists:");
@@ -146,6 +149,16 @@ public static class Tester
 
     static int W8(string n) { return emu.Wram[sym[n]]; }
     static int W16(string n) { return emu.Wram[sym[n]] | (emu.Wram[sym[n] + 1] << 8); }
+    // player context variable: player 1 is live in the direct page at the end of a frame, player 2 is in ctxP2
+    static int PA(int p, string n) { return p == 0 ? sym[n] : sym["ctxP2"] + sym[n] - sym["CTX"]; }
+    static int P8(int p, string n) { return emu.Wram[PA(p, n)]; }
+    static int P16(int p, string n) { return emu.Wram[PA(p, n)] | (emu.Wram[PA(p, n) + 1] << 8); }
+    static int fails;
+    static void Check(bool ok, string what)
+    {
+        Console.WriteLine("  " + (ok ? "PASS " : "FAIL ") + what);
+        if (!ok) fails++;
+    }
 
     static void Shot(string name)
     {
@@ -164,13 +177,13 @@ public static class Tester
         }
     }
 
-    // fresh console; optional SRAM preset (music choice, cheat on); runs to the first WAI
-    static void Boot(byte[] rom, int musicSel)
+    // fresh console; optional SRAM preset (music choice, cheat on, OMEGA unlocked); runs to the first WAI
+    static void Boot(byte[] rom, int musicSel, int skinSel = 0)
     {
         emu = new Emu(rom);
         if (musicSel >= 0)
         {
-            byte[] s = { 0x46, 0x42, 0, 0, 0xFF, 0xFF, 0, (byte)musicSel, 0, 0, 1, 1, 0, 0, 0, 0, 0x20 };
+            byte[] s = { 0x46, 0x42, 0, 0, 0xFF, 0xFF, 0, (byte)musicSel, 0, (byte)skinSel, 1, 1, 0, 0, 0, 0, 0x30, 0, 1, 0 };
             Buffer.BlockCopy(s, 0, emu.Sram, 0, s.Length);
         }
         emu.Reset();
@@ -178,19 +191,20 @@ public static class Tester
         while (!emu.Waiting) { emu.Step(); if (++n > 50000000) throw new Exception("boot never reached WAI"); }
     }
 
-    // simple bot: aim for the middle of the next gap
-    static bool prevFlap;
-    static ushort Bot()
+    // simple bot: aim for the middle of the next gap (pl = player)
+    static bool[] prevFlap = new bool[2];
+    static ushort Bot(int pl = 0)
     {
-        int scroll = W16("scrollX");
+        bool two = W8("twoP") != 0;
+        int scroll = P16(pl, "scrollX");
         int left = (scroll + 67) & 0xFFFF;
         int p = (left >> 7) + ((left & 127) > 31 ? 1 : 0);
-        int g = emu.Wram[sym["pipeGap"] + (p & 7)];
-        int target = g == 0xFF ? 100 : g * 8 + W16("gapPx") - 20;
-        int pix = emu.Wram[sym["birdY"] + 1];
-        int vel = (short)W16("velY");
-        bool flap = pix > target && vel >= 0 && !prevFlap;
-        prevFlap = flap;
+        int g = emu.Wram[PA(pl, "pipeGap") + (p & 7)];
+        int target = g == 0xFF ? (two ? 150 : 100) : g * 8 + W16("gapPx") - (two ? 18 : 20);
+        int pix = emu.Wram[PA(pl, "birdY") + 1];
+        int vel = (short)P16(pl, "velY");
+        bool flap = pix > target && vel >= 0 && !prevFlap[pl];
+        prevFlap[pl] = flap;
         return (ushort)(flap ? 0x0080 : 0);
     }
 
@@ -213,13 +227,287 @@ public static class Tester
         Console.WriteLine("=== menu run (secret code, birds, hard, 100 points) ===");
         MenuRun(rom);
 
-        Console.WriteLine("=== audio renders (cheat on so every theme is available) ===");
-        string[] wavs = { "", "", "music_chiptune1.wav", "music_chiptune2.wav", "music_chiptune3.wav", "theme_silver.wav", "theme_sancto.wav", "theme_metal.wav", "theme_blood.wav" };
-        for (int s = 2; s <= 8; s++) RenderRun(rom, s, 1250, wavs[s], apuImg);
-        if (apuImg.Tracks.Count > 0) RenderRun(rom, 9, 500, "music_track01_preview.wav", apuImg);
+        BirdSheet(Path.Combine(outDir, "birds_sheet.png"));
+
+        Console.WriteLine("=== OMEGA BIRD (secret code, three lives) ===");
+        OmegaRun(rom);
+
+        Console.WriteLine("=== SELECT menu (reset, difficulty, main menu) ===");
+        SelectRun(rom);
+
+        Console.WriteLine("=== 2 players (split screen) ===");
+        TwoPlayerRun(rom);
+
+        Console.WriteLine("=== player 2 joins a 1-player game ===");
+        JoinRun(rom);
+
+        Console.WriteLine("=== audio renders (cheat + OMEGA on so every theme is available) ===");
+        string[] wavs = { "", "", "music_chiptune1.wav", "music_chiptune2.wav", "music_chiptune3.wav", "theme_silver.wav", "theme_sancto.wav", "theme_metal.wav", "theme_blood.wav",
+            "theme_bronze.wav", "theme_gold.wav", "theme_fire.wav", "theme_ice.wav", "theme_omega.wav" };
+        var songs = new HashSet<int>();
+        for (int s = 2; s <= 13; s++) songs.Add(RenderRun(rom, s, 1250, wavs[s], apuImg));
+        Check(songs.Count == 12, "12 different songs play for options 2-13 (got " + songs.Count + ")");
+        Console.WriteLine("  bird theme option follows the bird:");
+        for (int k = 0; k <= 9; k++)
+        {
+            Boot(rom, 1, k);
+            for (int f = 0; f < 30; f++) { emu.Joy = 0; emu.RunFrame(); }
+            int expect = k == 0 ? 1 : k + 3;
+            Check(W8("song") == expect, "bird " + k + " plays song " + W8("song") + " (expected " + expect + ")");
+        }
+        if (apuImg.Tracks.Count > 0) RenderRun(rom, 14, 500, "music_track01_preview.wav", apuImg);
 
         if (emu.Warn.Count == 0) Console.WriteLine("no timing warnings in last run");
-        return 0;
+        Console.WriteLine(fails == 0 ? "ALL CHECKS PASSED" : fails + " CHECK(S) FAILED");
+        return fails == 0 ? 0 : 1;
+    }
+
+    // runs frames with the given input; stops early when 'until' is true
+    static int Run(int frames, Func<int, ushort> pad1, Func<int, ushort> pad2 = null, Func<bool> until = null)
+    {
+        for (int f = 0; f < frames; f++)
+        {
+            emu.Joy = pad1 == null ? (ushort)0 : pad1(f);
+            emu.Joy2 = pad2 == null ? (ushort)0 : pad2(f);
+            emu.RunFrame();
+            if (until != null && until()) return f;
+        }
+        return -1;
+    }
+
+    static void Tap(ushort b, ushort b2 = 0) { emu.Joy = b; emu.Joy2 = b2; emu.RunFrame(); emu.Joy = 0; emu.Joy2 = 0; for (int i = 0; i < 3; i++) emu.RunFrame(); }
+
+    // every bird, wing frames of the level pose, from the ROM's own sprite data and palettes
+    static void BirdSheet(string path)
+    {
+        var blobs = Gfx.Build();
+        byte[] t = blobs["sprtiles"], pal = blobs["skinpal"];
+        int sc = 5, n = t.Length / 2048;
+        using (var bmp = new System.Drawing.Bitmap(n * 18 * sc, 3 * 18 * sc))
+        {
+            using (var g = System.Drawing.Graphics.FromImage(bmp)) g.Clear(System.Drawing.Color.FromArgb(78, 192, 202));
+            for (int k = 0; k < n; k++)
+                for (int w = 0; w < 3; w++)
+                {
+                    int frame = 3 + w, tile = (frame % 8) * 2 + (frame / 8) * 32;
+                    for (int y = 0; y < 16; y++)
+                        for (int x = 0; x < 16; x++)
+                        {
+                            int tn = tile + (y >> 3) * 16 + (x >> 3), a = k * 2048 + tn * 32, py = y & 7, bit = 7 - (x & 7);
+                            int c = ((t[a + py * 2] >> bit) & 1) | (((t[a + py * 2 + 1] >> bit) & 1) << 1) | (((t[a + 16 + py * 2] >> bit) & 1) << 2) | (((t[a + 16 + py * 2 + 1] >> bit) & 1) << 3);
+                            if (c == 0) continue;
+                            int rgb = pal[k * 32 + c * 2] | (pal[k * 32 + c * 2 + 1] << 8);
+                            var col = System.Drawing.Color.FromArgb((rgb & 31) * 255 / 31, ((rgb >> 5) & 31) * 255 / 31, ((rgb >> 10) & 31) * 255 / 31);
+                            for (int dy = 0; dy < sc; dy++) for (int dx = 0; dx < sc; dx++) bmp.SetPixel((k * 18 + 1 + x) * sc + dx, (w * 18 + 1 + y) * sc + dy, col);
+                        }
+                }
+            bmp.Save(path, ImageFormat.Png);
+        }
+        Console.WriteLine("  bird sheet " + Path.GetFileName(path));
+    }
+
+    static void OmegaRun(byte[] rom)
+    {
+        Boot(rom, -1);
+        Run(20, null);
+        // the conventional code unlocks every bird except OMEGA
+        foreach (ushort b in new ushort[] { 0x0800, 0x0800, 0x0400, 0x0400, 0x0200, 0x0100, 0x0200, 0x0100, 0x8000, 0x0080 }) Tap(b);
+        Check(W8("cheatOn") == 1 && W8("omegaOn") == 0, "cheat code: cheatOn=" + W8("cheatOn") + ", OMEGA still locked (omegaOn=" + W8("omegaOn") + ")");
+        Tap(0x0800); Tap(0x0800);                                     // cursor up to PASSARO
+        int maxSkin = 0;
+        var seen = new HashSet<int>();
+        for (int i = 0; i < 12; i++) { Tap(0x0100); seen.Add(P8(0, "skin")); maxSkin = Math.Max(maxSkin, P8(0, "skin")); }
+        Check(seen.Count == 9 && !seen.Contains(9), "cheat on: cycling birds shows " + seen.Count + " birds, never OMEGA (max " + maxSkin + ")");
+        Check(emu.Sram[18] == 0, "SRAM: OMEGA not saved as unlocked");
+        Shot("o1_menu_cheat_no_omega.png");
+        // wrong order does not unlock it
+        foreach (ushort b in new ushort[] { 0x0200, 0x4000, 0x0200, 0x4000 }) Tap(b);
+        Check(W8("omegaOn") == 0, "LEFT Y LEFT Y does not unlock OMEGA");
+        foreach (ushort b in new ushort[] { 0x0200, 0x0200, 0x4000, 0x4000 }) Tap(b);
+        Check(W8("omegaOn") == 1 && P8(0, "skin") == 9 && emu.Sram[18] == 1, "LEFT LEFT Y Y: omegaOn=" + W8("omegaOn") + " skin=" + P8(0, "skin") + " SRAM=" + emu.Sram[18]);
+        Run(4, null);
+        Shot("o2_menu_omega_unlocked.png");
+        // play without flapping: three deaths before GAME OVER
+        Tap(0x1000);
+        Check(P8(0, "state") == 1 && P8(0, "lives") == 3, "OMEGA starts with 3 lives (lives=" + P8(0, "lives") + ")");
+        Tap(0x0080);
+        int respawns = 0, last = P8(0, "state"), livesAtOver = -1, scoreKept = -1;
+        bool shotR = false, shotP = false;
+        for (int f = 0; f < 3000; f++)
+        {
+            int st = P8(0, "state");
+            ushort input = 0;
+            if (st == 1 && f % 40 == 0) input = 0x0080;               // flap to leave GET READY
+            else if (st == 2 && respawns == 0 && P16(0, "score") < 3) input = Bot();   // score a little, then crash
+            emu.Joy = input; emu.RunFrame();
+            st = P8(0, "state");
+            if (st == 2 && !shotP && P16(0, "score") >= 2) { Shot("o3_play_omega.png"); shotP = true; }
+            if (st != last)
+            {
+                if (st == 5) { respawns++; if (respawns == 1) scoreKept = P16(0, "score"); }
+                if (st == 2 && respawns == 1 && scoreKept >= 0) Check(P16(0, "score") == scoreKept, "score kept after respawn (" + P16(0, "score") + ")");
+                if (st == 4) { livesAtOver = P8(0, "lives"); break; }
+                last = st;
+            }
+            if (st == 5 && !shotR && P8(0, "timer") == 60) { Shot("o4_life_lost.png"); shotR = true; }
+        }
+        Check(respawns == 2 && livesAtOver == 1, "OMEGA: " + respawns + " respawns before GAME OVER");
+        Run(80, null);
+        Shot("o5_omega_gameover.png");
+        // a normal bird has a single life
+        Boot(rom, -1);
+        Run(20, null);
+        Tap(0x1000);
+        Check(P8(0, "lives") == 1, "classic bird has 1 life");
+        Tap(0x0080);
+        int over = Run(800, null, null, () => P8(0, "state") == 4 || P8(0, "state") == 5);
+        Check(over >= 0 && P8(0, "state") == 4, "classic bird: first death is GAME OVER");
+        foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
+    }
+
+    static void SelectRun(byte[] rom)
+    {
+        Boot(rom, -1);
+        Run(20, null);
+        Tap(0x2000);
+        Check(P8(0, "state") == 0, "SELECT on the title screen does nothing");
+        Tap(0x1000);
+        Tap(0x0080);
+        Run(200, f => Bot());
+        int sc = P16(0, "scrollX"), score = P16(0, "score");
+        emu.Joy = 0x2000; emu.RunFrame();
+        Run(30, null);
+        Check(P16(0, "scrollX") == sc + 1 || P16(0, "scrollX") == sc || P16(0, "scrollX") == sc + 2, "game frozen while the menu is open (scroll " + sc + " -> " + P16(0, "scrollX") + ")");
+        Shot("s1_select_menu.png");
+        Tap(0x0400);                                                  // DIFICULDADE
+        Tap(0x0100);                                                  // medium -> hard
+        Shot("s2_select_difficulty.png");
+        Check(W8("diff") == 2, "difficulty changed in the menu (diff=" + W8("diff") + ")");
+        Tap(0x8000);                                                  // B closes: new difficulty restarts the match
+        Run(40, null);
+        Check(P8(0, "state") == 1 && W8("speedSub") == 0xC0, "closing with a new difficulty restarts on hard (state=" + P8(0, "state") + ")");
+        Tap(0x0080);
+        Run(100, f => Bot());
+        Tap(0x2000);
+        Tap(0x0080);                                                  // RESETAR
+        Run(40, null);
+        Check(P8(0, "state") == 1, "RESETAR restarts the match");
+        Tap(0x2000);
+        Tap(0x0800);                                                  // up wraps to MENU PRINCIPAL
+        Tap(0x0080);
+        Run(40, null);
+        Check(P8(0, "state") == 0, "MENU PRINCIPAL returns to the title screen");
+        Shot("s3_back_to_title.png");
+        Tap(0x1000);
+        Tap(0x0080);
+        Run(60, f => Bot());
+        Tap(0x2000);
+        Tap(0x2000);                                                  // SELECT again closes, nothing changes
+        Check(P8(0, "state") == 2, "SELECT again just closes the menu (state=" + P8(0, "state") + ")");
+        Tap(0x1000);
+        Check(P8(0, "state") == 2, "START still pauses the game");
+        Tap(0x1000);
+        foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
+    }
+
+    static void TwoPlayerRun(byte[] rom)
+    {
+        Boot(rom, 2);                                                 // cheat on: every bird to choose from
+        Run(20, null);
+        Tap(0, 0x1000);                                               // START on controller 2
+        Run(40, null);                                                // fade out + fade in
+        Check(W8("twoP") == 1 && P8(0, "state") == 1 && P8(1, "state") == 1 && P8(1, "player") == 1, "START on controller 2: split screen, both on GET READY");
+        Check(P8(1, "skin") != P8(0, "skin"), "player 2 gets a different bird (" + P8(0, "skin") + " / " + P8(1, "skin") + ")");
+        Check(emu.Oam[4] == 64 + 0 || emu.Oam[5] < 224, "player 2 bird sprite on screen (y=" + emu.Oam[5] + ")");
+        Shot("t1_ready.png");
+        Tap(0, 0x0100);                                               // player 2 picks a bird
+        Tap(0, 0x0100);
+        int p2skin = P8(1, "skin");
+        Check(W8("p2Skin") == p2skin && P8(0, "skin") == 0, "player 2 changed only its own bird (skin " + p2skin + ")");
+        Tap(0x0080);                                                  // player 1 starts alone
+        Run(30, f => Bot(0));
+        Check(P8(0, "state") == 2 && P8(1, "state") == 1, "player 1 plays while player 2 waits");
+        Tap(0, 0x0080);
+        int maxDma = 0, p1Over = -1, p2StateAtP1Over = -1, scoreP2AtP1Over = -1, p2ScrollAtP1Over = -1;
+        long maxIns = 0;
+        bool shot = false;
+        for (int f = 0; f < 2600; f++)
+        {
+            ushort a = 0, b = 0;
+            if (P8(0, "state") == 2 && f < 900) a = Bot(0);
+            if (P8(1, "state") == 2) b = Bot(1);
+            emu.Joy = a; emu.Joy2 = b;
+            long ins = emu.RunFrame();
+            if (ins > maxIns) maxIns = ins;
+            if (!shot && P16(0, "score") >= 3 && P16(1, "score") >= 3) { Shot("t2_split_play.png"); shot = true; }
+            if (p1Over < 0 && P8(0, "state") == 4) { p1Over = f; p2StateAtP1Over = P8(1, "state"); scoreP2AtP1Over = P16(1, "score"); p2ScrollAtP1Over = P16(1, "scrollX"); }
+            if (p1Over >= 0 && f == p1Over + 80) Shot("t3_p1_over_p2_playing.png");
+            if (p1Over >= 0 && f == p1Over + 100) { emu.Joy = 0x0080; emu.RunFrame(); }
+            if (p1Over >= 0 && f == p1Over + 140) break;
+        }
+        Check(p1Over >= 0 && p2StateAtP1Over == 2, "player 1 game over while player 2 keeps playing (P2 state " + p2StateAtP1Over + ", score " + scoreP2AtP1Over + ")");
+        Check(P16(1, "score") >= scoreP2AtP1Over && P8(1, "state") != 1 && P16(1, "scrollX") >= p2ScrollAtP1Over,
+            "player 2 unaffected by player 1's restart (P2 score " + P16(1, "score") + ", state " + P8(1, "state") + ", scroll " + p2ScrollAtP1Over + " -> " + P16(1, "scrollX") + ")");
+        Check(P8(0, "state") == 1, "player 1 restarts its own half (state " + P8(0, "state") + ")");
+        Shot("t4_p1_restarted.png");
+        Console.WriteLine("  max DMA bytes in one NMI: " + emu.MaxDmaBytesNmi + ", max instructions per frame: " + maxIns);
+        Check(emu.MaxDmaBytesNmi <= 5000, "vblank DMA budget");
+        // pause, SELECT menu and back to the title from 2-player mode
+        Tap(0, 0x1000);
+        Shot("t5_paused.png");
+        Tap(0x1000);
+        Tap(0, 0x2000);
+        Shot("t6_select_2p.png");
+        Tap(0, 0x0800);
+        Tap(0, 0x0080);
+        Run(40, null);
+        Check(W8("twoP") == 0 && P8(0, "state") == 0, "MENU PRINCIPAL leaves 2-player mode");
+        Shot("t7_title_after_2p.png");
+        Tap(0x1000); Tap(0x0080);
+        Run(120, f => Bot(0));
+        Check(P8(0, "state") == 2 && W8("twoP") == 0, "1-player game works after 2-player mode");
+        foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
+        if (emu.Warn.Count == 0) Console.WriteLine("  no timing warnings");
+    }
+
+    static void JoinRun(byte[] rom)
+    {
+        Boot(rom, -1);
+        Run(20, null);
+        Tap(0x1000); Tap(0x0080);
+        Run(150, f => Bot(0));
+        Tap(0, 0x1000);
+        Run(40, null);
+        Check(W8("twoP") == 1 && P8(0, "state") == 1 && P8(1, "state") == 1, "START on controller 2 during a game switches to 2 players");
+        Tap(0x0080, 0x0080);
+        Run(300, f => Bot(0), f => Bot(1));
+        Check(P8(0, "state") == 2 && P8(1, "state") == 2, "both players playing at the same time");
+        Shot("j1_join_split.png");
+        foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
+
+        // OMEGA BIRD in a 2-player game: its lives work per half
+        Boot(rom, 2, 9);
+        Run(20, null);
+        Tap(0, 0x1000);
+        Run(40, null);
+        Check(P8(0, "skin") == 9 && P8(0, "lives") == 3 && P8(1, "lives") == 1, "2 players: OMEGA has 3 lives, player 2's bird has 1");
+        Tap(0x0080, 0x0080);
+        int resp = 0, last = 2, p2min = 99;
+        bool shot = false;
+        for (int f = 0; f < 2500 && P8(0, "state") != 4; f++)
+        {
+            int st = P8(0, "state");
+            emu.Joy = (ushort)(st == 1 && f % 30 == 0 ? 0x0080 : 0);
+            emu.Joy2 = P8(1, "state") == 2 ? Bot(1) : (ushort)0;
+            emu.RunFrame();
+            st = P8(0, "state");
+            if (st != last) { if (st == 5) resp++; last = st; }
+            if (st == 5 && !shot) { Run(10, null, f2 => Bot(1)); Shot("j2_omega_life_lost_2p.png"); shot = true; }
+            if (resp > 0) p2min = Math.Min(p2min, P8(1, "state"));
+        }
+        Check(resp == 2 && P8(0, "state") == 4, "2 players: OMEGA respawned " + resp + " times, then GAME OVER");
+        Check(p2min != 1, "player 2 never sent back to GET READY by player 1's respawns");
+        foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
     }
 
     static void MenuRun(byte[] rom)
@@ -237,7 +525,7 @@ public static class Tester
         script[230] = 0x0800; script[240] = 0x0100;                                         // DIFICULDADE -> hard
         script[260] = 0x1000;                                                               // START
         script[280] = 0x0080;                                                               // first flap
-        string[] skinNames = { "classic", "silver", "sancto", "metal", "blood" };
+        string[] skinNames = { "classic", "silver", "sancto", "metal", "blood", "bronze", "gold", "fire", "ice", "omega" };
         int congratsAt = -1, overAt = -1;
         for (int f = 0; f < 3000; f++)
         {
@@ -260,7 +548,7 @@ public static class Tester
             if (overAt >= 0 && f == overAt + 60) { Shot("m7_gameover_unlock.png"); break; }
         }
         Console.WriteLine("  final score " + W16("score") + ", best(hard) SRAM=" + (emu.Sram[14] | (emu.Sram[15] << 8)) + ", unlocked=$" + emu.Sram[8].ToString("X2") +
-            " newUnlock=$" + W8("newUnlock").ToString("X2") + ", gapPx=" + W16("gapPx") + " speed=$" + W8("speedSub").ToString("X2"));
+            " newUnlock=" + W8("newUnlock") + ", gapPx=" + W16("gapPx") + " speed=$" + W8("speedSub").ToString("X2"));
         foreach (var w in emu.Warn) Console.WriteLine("WARNING: " + w);
     }
 
@@ -280,7 +568,7 @@ public static class Tester
             (emu.Apu.Dsp[0x72] | (emu.Apu.Dsp[0x73] << 8)).ToString("X4") + " srcn=" + emu.Apu.Dsp[0x74] + ", key-ons of voice 7: " + emu.Apu.Kon.Count(k => (k & 0x80) != 0));
     }
 
-    static void RenderRun(byte[] rom, int sel, int frames, string wav, Sound.Image img)
+    static int RenderRun(byte[] rom, int sel, int frames, string wav, Sound.Image img)
     {
         Boot(rom, sel);
         for (int f = 0; f < frames; f++) { emu.Joy = 0; emu.RunFrame(); }
@@ -292,8 +580,9 @@ public static class Tester
         foreach (int k in emu.Apu.Kon) for (int v = 0; v < 8; v++) if ((k & (1 << v)) != 0) kc[v]++;
         Console.WriteLine("  sel " + sel + ": " + wav + " " + (pcm.Length / 32000.0).ToString("F1") + " s, peak " + peak + ", rms " + rms.ToString("F0") +
             ", key-ons per voice [" + string.Join(",", kc) + "], song=$" + W8("song").ToString("X2"));
-        if (sel >= 9) CheckTrack(img, W8("apuImage"));
+        if (sel >= 14) CheckTrack(img, W8("apuImage"));
         WriteWav(Path.Combine(outDir, wav), pcm, 32000);
+        return W8("song");
     }
 
     static void GameplayRun(byte[] rom)
